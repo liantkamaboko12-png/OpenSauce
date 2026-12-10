@@ -1,0 +1,88 @@
+# OpenSauce
+
+Linux向けのプロセス管理ツールです。TOMLに書いたコマンドを起動し、ヘルス監視・再起動・停止を行います。ローカルWebダッシュボードで設定とログも管理できます。
+マニフェスト形式として `.toml` に加え、コメントや末尾カンマを許可する `.jsonc` を利用できます。
+
+## 必要なもの
+
+- Linux
+- .NET 11 SDK
+
+## はじめる
+
+```bash
+cp examples/.toshil.toml .toshil.toml
+# .toshil.toml の cmd / port を環境に合わせて編集
+
+dotnet run --project src/OpenSauce -- validate
+dotnet run --project src/OpenSauce -- run
+```
+
+`run` はフォアグラウンドで動作します。終了するときは Ctrl+C を押します。
+ダッシュボードは既定で `http://127.0.0.1:5891/` を提供します。
+
+```bash
+dotnet run --project src/OpenSauce -- run .toshil.toml --dashboard 5891
+```
+
+## 設定例
+
+```toml
+[web]
+cmd = "yarn run start"
+port = 3000
+restart = "always" # always | on-failure | never
+health = "/api/health"
+
+[web.env]
+NODE_ENV = "production"
+```
+
+- `port` は `PORT` 環境変数としてプロセスに渡します。
+- `health` を指定すると、`http://127.0.0.1:<port><health>` を確認します。
+- 設定を省略した場合は `.toshil.toml` を読み込みます。
+
+## JSONCマニフェスト
+
+```jsonc
+{
+  // サービス名はキーで指定します
+  "web": {
+    "cmd": "node server.js",
+    "port": 3000,
+    "restart": "always",
+    "health": "/api/health",
+    "env": {
+      "NODE_ENV": "production",
+    },
+  },
+}
+```
+
+```bash
+dotnet run --project src/OpenSauce -- validate examples/.toshil.jsonc
+dotnet run --project src/OpenSauce -- run examples/.toshil.jsonc
+```
+
+## ダッシュボード
+
+- サービスの開始・停止・再起動
+- PID、再起動回数、ヘルス状態、目標状態の確認
+- TOMLマニフェストの編集と検証付き保存
+- 標準出力・標準エラー・スーパーバイザーログの閲覧
+
+ダッシュボードはループバックアドレスだけで待ち受けます。
+
+## 公開
+
+```bash
+dotnet publish src/OpenSauce -c Release -r linux-x64 --self-contained false -o publish
+./publish/sauce validate
+./publish/sauce run
+```
+
+## 現在の範囲
+
+単一 Linux ノードでのプロセス起動・監視、TOML設定、再起動ポリシー、環境変数、HTTPヘルスチェックを実装する MVP です。
+
+複数ノード、無停止リリース、cgroup v2、独立した checkd、networkd/TLS、ストレージ管理はまだ実装していません。まず基本機能を小さく安定させ、必要になった機能だけ追加します。
