@@ -19,6 +19,33 @@ dotnet run --project src/OpenSauce -- run
 ```
 
 `run` はフォアグラウンドで動作します。終了するときは Ctrl+C を押します。
+
+## マニフェストの適用と確認
+
+```bash
+# TOMLまたはJSONCを適用
+sauce -f ./service.toshil.jsonc
+sauce apply -f ./service.toshil.jsonc
+
+# 既定の .toshil.toml を確認
+sauce get service
+
+# 指定マニフェストを確認
+sauce get service -f ./service.toshil.jsonc
+sauce get service web -f ./service.toshil.jsonc
+```
+
+## ロケール
+
+```bash
+sauce locale ja
+sauce locale us
+sauce --help
+sauce man
+```
+
+ロケールは `~/.config/opensauce/locale` に保存され、CLIと起動中のダッシュボードへ適用されます。
+
 ダッシュボードは既定で `http://127.0.0.1:5891/` を提供します。
 
 ```bash

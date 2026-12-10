@@ -1,0 +1,15 @@
+{
+  "web": {
+    "cmd": "node server.js",
+    "port": 3000,
+    "restart": "always",
+    "health": "/api/health",
+    "ready_timeout": "20s",
+    "health_interval": "5s",
+    "health_failures": 3,
+    "stop_grace_period": "10s",
+    "env": {
+      "NODE_ENV": "production"
+    }
+  }
+}

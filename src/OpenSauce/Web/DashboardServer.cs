@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using OpenSauce.Configuration;
+using OpenSauce.Localization;
 using OpenSauce.Runtime;
 
 namespace OpenSauce.Web;
@@ -11,6 +12,7 @@ public sealed class DashboardServer : IAsyncDisposable
     private readonly HttpListener _listener = new();
     private readonly Supervisor _supervisor;
     private readonly string _configPath;
+    private readonly LocaleText _text;
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _serverTask;
     private readonly JsonSerializerOptions _json = new()
@@ -19,10 +21,11 @@ public sealed class DashboardServer : IAsyncDisposable
         WriteIndented = true
     };
 
-    public DashboardServer(int port, string configPath, Supervisor supervisor)
+    public DashboardServer(int port, string configPath, Supervisor supervisor, string locale)
     {
         _configPath = Path.GetFullPath(configPath);
         _supervisor = supervisor;
+        _text = Locale.Text(locale);
         _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
     }
 
@@ -59,7 +62,7 @@ public sealed class DashboardServer : IAsyncDisposable
 
             if (request.HttpMethod == "GET" && path == "/")
             {
-                await WriteAsync(response, 200, "text/html; charset=utf-8", DashboardHtml);
+                await WriteAsync(response, 200, "text/html; charset=utf-8", LocalizeDashboard());
                 return;
             }
             if (request.HttpMethod == "GET" && path == "/api/status")
@@ -159,6 +162,29 @@ public sealed class DashboardServer : IAsyncDisposable
         response.Close();
     }
 
+    private string LocalizeDashboard()
+    {
+        return DashboardHtml
+            .Replace("__LANG__", _text.Code == "ja" ? "ja" : "en")
+            .Replace("__SERVICES__", _text.Services)
+            .Replace("__MANIFEST__", _text.Manifest)
+            .Replace("__LOGS__", _text.Logs)
+            .Replace("__START__", _text.Start)
+            .Replace("__RESTART__", _text.Restart)
+            .Replace("__STOP__", _text.Stop)
+            .Replace("__REFRESH__", _text.Refresh)
+            .Replace("__SAVE__", _text.Save)
+            .Replace("__ALL_SERVICES__", _text.AllServices)
+            .Replace("__TARGET__", _text.Target)
+            .Replace("__PID__", _text.Pid)
+            .Replace("__ATTEMPT__", _text.Attempt)
+            .Replace("__FAILURES__", _text.Failures)
+            .Replace("__SAVED__", _text.Saved)
+            .Replace("__START_REQUESTED__", _text.StartRequested)
+            .Replace("__RESTART_REQUESTED__", _text.RestartRequested)
+            .Replace("__STOP_REQUESTED__", _text.StopRequested);
+    }
+
     public async ValueTask DisposeAsync()
     {
         _shutdown.Cancel();
@@ -173,7 +199,7 @@ public sealed class DashboardServer : IAsyncDisposable
 
     private const string DashboardHtml = """
 <!doctype html>
-<html lang="ja">
+<html lang="__LANG__">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -199,14 +225,14 @@ public sealed class DashboardServer : IAsyncDisposable
   <header><h1>OpenSauce</h1><div id="message"></div></header>
   <main>
     <section class="panel">
-      <h2>Services</h2>
+      <h2>__SERVICES__</h2>
       <div id="services"></div>
     </section>
     <section class="panel">
-      <div class="toolbar"><h2>Manifest</h2><button class="primary" onclick="saveConfig()">Validate & Save</button></div>
+      <div class="toolbar"><h2>__MANIFEST__</h2><button class="primary" onclick="saveConfig()">__SAVE__</button></div>
       <p id="config-path"></p>
       <textarea id="config" spellcheck="false"></textarea>
-      <div class="toolbar" style="margin-top:12px"><h3>Logs</h3><button onclick="loadLogs()">Refresh</button><select id="log-service" onchange="loadLogs()"><option value="">All services</option></select></div>
+      <div class="toolbar" style="margin-top:12px"><h3>__LOGS__</h3><button onclick="loadLogs()">__REFRESH__</button><select id="log-service" onchange="loadLogs()"><option value="">__ALL_SERVICES__</option></select></div>
       <div id="logs"></div>
     </section>
   </main>
@@ -227,21 +253,26 @@ public sealed class DashboardServer : IAsyncDisposable
             <div class="service-head">
               <strong><span class="dot ${s.running ? 'running' : s.healthy === false && s.desiredState === 'running' ? 'failed' : 'stopped'}"></span>${escapeHtml(s.name)}</strong>
               <div class="actions">
-                <button onclick="control('${encodeURIComponent(s.name)}','start')">Start</button>
-                <button onclick="control('${encodeURIComponent(s.name)}','restart')">Restart</button>
-                <button class="danger" onclick="control('${encodeURIComponent(s.name)}','stop')">Stop</button>
+                <button onclick="control('${encodeURIComponent(s.name)}','start')">__START__</button>
+                <button onclick="control('${encodeURIComponent(s.name)}','restart')">__RESTART__</button>
+                <button class="danger" onclick="control('${encodeURIComponent(s.name)}','stop')">__STOP__</button>
               </div>
             </div>
-            <div class="meta">Target: ${s.desiredState} · PID: ${s.pid ?? '-'} · Attempt: ${s.attempt} · Failures: ${s.failures}<br>${escapeHtml(s.lastEvent)}</div>
+            <div class="meta">__TARGET__: ${s.desiredState} · __PID__: ${s.pid ?? '-'} · __ATTEMPT__: ${s.attempt} · __FAILURES__: ${s.failures}<br>${escapeHtml(s.lastEvent)}</div>
           </article>`).join('');
         const select = document.querySelector('#log-service');
         const current = select.value;
-        select.innerHTML = '<option value="">All services</option>' + services.map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`).join('');
+        select.innerHTML = '<option value="">__ALL_SERVICES__</option>' + services.map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`).join('');
         select.value = current;
       } catch (error) { message(error.message); }
     }
     async function control(name, action) {
-      try { await api(`/api/services/${name}/${action}`, {method:'POST'}); message(action + ' requested'); await loadStatus(); await loadLogs(); }
+      try {
+        await api(`/api/services/${name}/${action}`, {method:'POST'});
+        const actionMessages = {start:'__START_REQUESTED__', restart:'__RESTART_REQUESTED__', stop:'__STOP_REQUESTED__'};
+        message(actionMessages[action] || action);
+        await loadStatus(); await loadLogs();
+      }
       catch (error) { message(error.message); }
     }
     async function loadConfig() {
@@ -252,7 +283,7 @@ public sealed class DashboardServer : IAsyncDisposable
       try {
         const body = document.querySelector('#config').value;
         const result = await api('/api/config', {method:'PUT',headers:{'content-type':'text/plain'},body});
-        message(`Saved and validated: ${result.services} service(s)`);
+        message(`__SAVED__: ${result.services}`);
         await loadStatus(); await loadLogs();
       } catch (error) { message(error.message); }
     }
