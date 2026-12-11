@@ -11,7 +11,7 @@ Linux向けのプロセス管理ツールです。TOMLに書いたコマンド�
 ## はじめる
 
 ```bash
-cp examples/.toshil.toml .toshil.toml
+cp examples/.toshil.toml.example .toshil.toml
 # .toshil.toml の cmd / port を環境に合わせて編集
 
 dotnet run --project src/OpenSauce -- validate
@@ -57,6 +57,7 @@ dotnet run --project src/OpenSauce -- run .toshil.toml --dashboard 5891
 ```toml
 [web]
 cmd = "yarn run start"
+working_directory = "."
 port = 3000
 restart = "always" # always | on-failure | never
 health = "/api/health"
@@ -66,6 +67,7 @@ NODE_ENV = "production"
 ```
 
 - `port` は `PORT` 環境変数としてプロセスに渡します。
+- `working_directory` は `cmd` の実行ディレクトリです。相対パスは設定ファイルのあるディレクトリから解決します。省略時は設定ファイルのあるディレクトリを使います。
 - `health` を指定すると、`http://127.0.0.1:<port><health>` を確認します。
 - 設定を省略した場合は `.toshil.toml` を読み込みます。
 
@@ -76,6 +78,7 @@ NODE_ENV = "production"
   // サービス名はキーで指定します
   "web": {
     "cmd": "node server.js",
+    "working_directory": ".",
     "port": 3000,
     "restart": "always",
     "health": "/api/health",
@@ -87,8 +90,8 @@ NODE_ENV = "production"
 ```
 
 ```bash
-dotnet run --project src/OpenSauce -- validate examples/.toshil.jsonc
-dotnet run --project src/OpenSauce -- run examples/.toshil.jsonc
+dotnet run --project src/OpenSauce -- validate examples/service.toshil.jsonc
+dotnet run --project src/OpenSauce -- run examples/service.toshil.jsonc
 ```
 
 ## ダッシュボード

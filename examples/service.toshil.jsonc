@@ -1,6 +1,7 @@
 {
   "web": {
     "cmd": "node server.js",
+    "working_directory": ".",
     "port": 3000,
     "restart": "always",
     "health": "/api/health",

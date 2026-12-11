@@ -77,6 +77,18 @@ public sealed class ToshilConfig
             if (healthPath is not null && !healthPath.StartsWith('/'))
                 throw new InvalidDataException($"Service '{name}': health must be an absolute URL path beginning with '/'.");
 
+            var workingDirectory = GetNullableString(table, "working_directory");
+            if (workingDirectory is not null)
+            {
+                if (string.IsNullOrWhiteSpace(workingDirectory))
+                    throw new InvalidDataException($"Service '{name}': working_directory must not be empty.");
+
+                var configDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Environment.CurrentDirectory;
+                workingDirectory = Path.GetFullPath(workingDirectory, configDirectory);
+                if (!Directory.Exists(workingDirectory))
+                    throw new InvalidDataException($"Service '{name}': working_directory does not exist: {workingDirectory}");
+            }
+
             var healthFailures = GetInt(table, "health_failures", 3);
             if (healthFailures < 1)
                 throw new InvalidDataException($"Service '{name}': health_failures must be at least 1.");
@@ -91,7 +103,8 @@ public sealed class ToshilConfig
                 ParseDuration(GetString(table, "health_interval", "5s"), $"{name}.health_interval"),
                 healthFailures,
                 ParseDuration(GetString(table, "stop_grace_period", "10s"), $"{name}.stop_grace_period"),
-                ReadEnvironment(table)));
+                ReadEnvironment(table),
+                workingDirectory));
         }
 
         if (services.Count == 0)

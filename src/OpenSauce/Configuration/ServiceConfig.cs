@@ -10,4 +10,5 @@ public sealed record ServiceConfig(
     TimeSpan HealthInterval,
     int HealthFailures,
     TimeSpan StopGracePeriod,
-    IReadOnlyDictionary<string, string> Environment);
+    IReadOnlyDictionary<string, string> Environment,
+    string? WorkingDirectory);

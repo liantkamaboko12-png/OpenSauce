@@ -244,7 +244,9 @@ public sealed class Supervisor : IAsyncDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
-            WorkingDirectory = Path.GetDirectoryName(_configPath) ?? Environment.CurrentDirectory
+            WorkingDirectory = service.WorkingDirectory
+                ?? Path.GetDirectoryName(_configPath)
+                ?? Environment.CurrentDirectory
         };
         psi.ArgumentList.Add("--wait");
         psi.ArgumentList.Add("/bin/sh");
