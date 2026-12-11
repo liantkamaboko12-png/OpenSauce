@@ -15,10 +15,23 @@ cp examples/.toshil.toml.example .toshil.toml
 # .toshil.toml の cmd / port を環境に合わせて編集
 
 dotnet run --project src/OpenSauce -- validate
-dotnet run --project src/OpenSauce -- run
+sauce install
+sauce apply -f .toshil.toml
 ```
 
-`run` はフォアグラウンドで動作します。終了するときは Ctrl+C を押します。
+`apply` はバックグラウンドで起動します。サービス状態は `sauce get service`、ログは `sauce logs [サービス名]` で確認できます。フォアグラウンドで起動する場合は `--foreground` を付けます。`run` はフォアグラウンド起動です。
+
+## systemd ユーザーサービス
+
+```bash
+sauce install
+systemctl --user status toshil-sauce.service
+sauce apply -f .toshil.toml
+```
+
+`sauce install` は `toshil-sauce.service` をユーザー systemd に登録して起動します。設定なしで待機し、`sauce apply -f` で渡した設定を `~/.config/opensauce/` に保存してサービスを起動します。デーモンの再起動時は保存済み設定を読み直します。ログは `sauce logs` のほか `journalctl --user -u toshil-sauce.service` でも確認できます。
+
+ユーザーのログアウト後もサービスを動かし続けるには、管理者が `loginctl enable-linger <ユーザー名>` を有効にする必要があります。ネットワークデーモン `toshil-network` はまだ実装していないため、インストールしません。
 
 ## マニフェストの適用と確認
 
@@ -26,13 +39,16 @@ dotnet run --project src/OpenSauce -- run
 # TOMLまたはJSONCを適用
 sauce -f ./service.toshil.jsonc
 sauce apply -f ./service.toshil.jsonc
+sauce apply -f ./service.toshil.jsonc --foreground
 
-# 既定の .toshil.toml を確認
+# 起動中のサービス状態とログを確認
 sauce get service
+sauce get service web
+sauce logs
+sauce logs web
 
 # 指定マニフェストを確認
-sauce get service -f ./service.toshil.jsonc
-sauce get service web -f ./service.toshil.jsonc
+sauce validate ./service.toshil.jsonc
 ```
 
 ## ロケール
@@ -108,7 +124,8 @@ dotnet run --project src/OpenSauce -- run examples/service.toshil.jsonc
 ```bash
 dotnet publish src/OpenSauce -c Release -r linux-x64 --self-contained false -o publish
 ./publish/sauce validate
-./publish/sauce run
+./publish/sauce install
+./publish/sauce apply -f .toshil.toml
 ```
 
 ## 現在の範囲

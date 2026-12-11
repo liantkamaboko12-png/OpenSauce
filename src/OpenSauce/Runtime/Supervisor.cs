@@ -6,12 +6,13 @@ namespace OpenSauce.Runtime;
 
 public sealed class Supervisor : IAsyncDisposable
 {
-    private readonly ToshilConfig _config;
-    private readonly string _configPath;
+    private ToshilConfig _config;
+    private string _configPath;
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly List<Task> _workers = [];
+    private readonly ConcurrentBag<Task> _workers = [];
     private readonly ConcurrentDictionary<string, ServiceRuntime> _runtimes = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<LogEntry> _logs = new();
+    private volatile bool _started;
     private FileStream? _lock;
 
     public Supervisor(ToshilConfig config, string configPath)
@@ -57,21 +58,25 @@ public sealed class Supervisor : IAsyncDisposable
         runtime.LastEvent = "Stop requested";
         AddLog(name, "Stop requested.");
 
-        if (runtime.Process is { } process)
-            await StopProcessAsync(process, runtime.Service.StopGracePeriod);
+        if (runtime.Worker is { } worker)
+            await worker;
     }
 
-    public async Task StartServiceAsync(string name)
+    public Task StartServiceAsync(string name)
     {
         if (!_runtimes.TryGetValue(name, out var runtime))
             throw new KeyNotFoundException($"Unknown service: {name}");
-        if (runtime.DesiredRunning) return;
+        if (runtime.DesiredRunning && runtime.Worker is { IsCompleted: false })
+            return Task.CompletedTask;
 
+        runtime.Cancellation.Dispose();
         runtime.DesiredRunning = true;
         runtime.Cancellation = new CancellationTokenSource();
         runtime.LastEvent = "Start requested";
         AddLog(name, "Start requested.");
-        _workers.Add(Task.Run(() => RunServiceAsync(runtime, runtime.Cancellation.Token)));
+        if (_started)
+            StartWorker(runtime);
+        return Task.CompletedTask;
     }
 
     public async Task RestartServiceAsync(string name)
@@ -81,32 +86,43 @@ public sealed class Supervisor : IAsyncDisposable
         await StartServiceAsync(name);
     }
 
-    public async Task ReloadAsync(ToshilConfig config)
+    public async Task ReloadAsync(ToshilConfig config, string? configPath = null)
     {
-        foreach (var existing in _runtimes.Values)
+        _config = config;
+        if (configPath is not null)
+            _configPath = Path.GetFullPath(configPath);
+        var replacements = config.Services.ToDictionary(service => service.Name, StringComparer.Ordinal);
+        foreach (var existing in _runtimes.Values.ToArray())
         {
-            var replacement = config.Services.FirstOrDefault(service =>
-                service.Name.Equals(existing.Service.Name, StringComparison.Ordinal));
-            if (replacement is null)
+            if (!replacements.Remove(existing.Service.Name, out var replacement))
             {
-                existing.DesiredRunning = false;
-                existing.Cancellation.Cancel();
+                await StopServiceAsync(existing.Service.Name);
+                _runtimes.TryRemove(existing.Service.Name, out _);
                 continue;
             }
 
+            if (AreEquivalent(existing.Service, replacement))
+                continue;
+
+            var wasRunning = existing.DesiredRunning;
+            if (wasRunning)
+                await StopServiceAsync(existing.Service.Name);
             existing.Service = replacement;
             existing.LastEvent = "Configuration reloaded";
+            if (wasRunning)
+                await StartServiceAsync(existing.Service.Name);
         }
 
-        foreach (var service in config.Services)
+        foreach (var service in replacements.Values)
         {
-            if (!_runtimes.ContainsKey(service.Name))
-                _runtimes[service.Name] = new ServiceRuntime(service);
+            var runtime = new ServiceRuntime(service);
+            if (_runtimes.TryAdd(service.Name, runtime) && _started)
+                await StartServiceAsync(service.Name);
         }
         AddLog(null, $"Configuration reloaded: {config.Services.Count} service(s).");
     }
 
-    public async Task RunAsync()
+    public async Task RunAsync(Func<Task>? onReady = null, bool keepAliveWhenIdle = false)
     {
         var stateDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -126,17 +142,55 @@ public sealed class Supervisor : IAsyncDisposable
 
         Console.CancelKeyPress += OnCancelKeyPress;
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
-        AddLog(null, $"Starting supervisor for {_config.Services.Count} service(s). Config: {_configPath}");
-        foreach (var runtime in _runtimes.Values)
-            _workers.Add(Task.Run(() => RunServiceAsync(runtime, _shutdown.Token)));
-
-        try { await Task.WhenAll(_workers); }
+        try
+        {
+            AddLog(null, $"Starting supervisor for {_config.Services.Count} service(s). Config: {_configPath}");
+            _started = true;
+            foreach (var runtime in _runtimes.Values)
+                StartWorker(runtime);
+            if (onReady is not null)
+                await onReady();
+            if (keepAliveWhenIdle)
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, _shutdown.Token); }
+                catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { }
+            }
+            await Task.WhenAll(_workers.ToArray());
+        }
         finally
         {
             Console.CancelKeyPress -= OnCancelKeyPress;
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         }
     }
+
+    private void StartWorker(ServiceRuntime runtime)
+    {
+        var worker = Task.Run(async () =>
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                _shutdown.Token,
+                runtime.Cancellation.Token);
+            await RunServiceAsync(runtime, linked.Token);
+        });
+        runtime.Worker = worker;
+        _workers.Add(worker);
+    }
+
+    private static bool AreEquivalent(ServiceConfig first, ServiceConfig second) =>
+        first.Name == second.Name
+        && first.Command == second.Command
+        && first.Port == second.Port
+        && first.Restart == second.Restart
+        && first.HealthPath == second.HealthPath
+        && first.ReadyTimeout == second.ReadyTimeout
+        && first.HealthInterval == second.HealthInterval
+        && first.HealthFailures == second.HealthFailures
+        && first.StopGracePeriod == second.StopGracePeriod
+        && first.WorkingDirectory == second.WorkingDirectory
+        && first.Environment.Count == second.Environment.Count
+        && first.Environment.All(pair =>
+            second.Environment.TryGetValue(pair.Key, out var value) && pair.Value == value);
 
     private async Task RunServiceAsync(ServiceRuntime runtime, CancellationToken token)
     {
@@ -402,7 +456,7 @@ public sealed class Supervisor : IAsyncDisposable
             if (runtime.Process is { } process)
                 await StopProcessAsync(process, runtime.Service.StopGracePeriod);
         }
-        foreach (var worker in _workers)
+        foreach (var worker in _workers.ToArray())
         {
             try { await worker; } catch { }
         }
@@ -427,6 +481,7 @@ public sealed class Supervisor : IAsyncDisposable
         public int Attempt;
         public int Failures;
         public string LastEvent = "Starting";
+        public Task? Worker;
     }
 
     private enum MonitorResult { Exited, Unhealthy, Cancelled }

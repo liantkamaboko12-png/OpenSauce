@@ -8,6 +8,8 @@ public sealed class ToshilConfig
 {
     public IReadOnlyList<ServiceConfig> Services { get; private init; } = [];
 
+    public static ToshilConfig Empty { get; } = new();
+
     public static async Task<ToshilConfig> LoadAsync(string path)
     {
         if (!File.Exists(path))

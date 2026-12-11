@@ -11,7 +11,8 @@ public sealed class DashboardServer : IAsyncDisposable
 {
     private readonly HttpListener _listener = new();
     private readonly Supervisor _supervisor;
-    private readonly string _configPath;
+    private readonly ActiveConfigStore? _activeConfigStore;
+    private string _configPath;
     private readonly LocaleText _text;
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _serverTask;
@@ -21,10 +22,16 @@ public sealed class DashboardServer : IAsyncDisposable
         WriteIndented = true
     };
 
-    public DashboardServer(int port, string configPath, Supervisor supervisor, string locale)
+    public DashboardServer(
+        int port,
+        string configPath,
+        Supervisor supervisor,
+        string locale,
+        ActiveConfigStore? activeConfigStore = null)
     {
         _configPath = Path.GetFullPath(configPath);
         _supervisor = supervisor;
+        _activeConfigStore = activeConfigStore;
         _text = Locale.Text(locale);
         _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
     }
@@ -70,27 +77,54 @@ public sealed class DashboardServer : IAsyncDisposable
                 await WriteJsonAsync(response, 200, _supervisor.GetStatus());
                 return;
             }
+            if (request.HttpMethod == "GET" && path == "/api/daemon")
+            {
+                await WriteJsonAsync(response, 200, new { managed = _activeConfigStore is not null });
+                return;
+            }
             if (request.HttpMethod == "GET" && path == "/api/config")
             {
-                await WriteAsync(response, 200, "text/plain; charset=utf-8", await File.ReadAllTextAsync(_configPath));
+                var content = File.Exists(_configPath) ? await File.ReadAllTextAsync(_configPath) : "";
+                await WriteAsync(response, 200, "text/plain; charset=utf-8", content);
                 return;
             }
             if (request.HttpMethod == "PUT" && path == "/api/config")
             {
                 var body = await ReadBodyAsync(request);
-                var tempPath = _configPath + ".dashboard.tmp";
+                string? tempPath = null;
                 try
                 {
-                    var config = await ToshilConfig.LoadSourceAsync(body, _configPath);
-                    await File.WriteAllTextAsync(tempPath, body);
-                    File.Move(tempPath, _configPath, overwrite: true);
-                    await _supervisor.ReloadAsync(config);
+                    ToshilConfig config;
+                    if (_activeConfigStore is not null)
+                    {
+                        var sourcePath = request.QueryString["source"]
+                            ?? _activeConfigStore.Current?.SourcePath
+                            ?? _configPath;
+                        var extension = request.QueryString["format"]
+                            ?? Path.GetExtension(sourcePath);
+                        var activeConfig = await _activeConfigStore.SaveAsync(body, extension, sourcePath);
+                        config = activeConfig.Config;
+                        _configPath = activeConfig.StoredPath;
+                        await _supervisor.ReloadAsync(config, activeConfig.SourcePath);
+                    }
+                    else
+                    {
+                        tempPath = _configPath + ".dashboard.tmp";
+                        config = await ToshilConfig.LoadSourceAsync(body, _configPath);
+                        await File.WriteAllTextAsync(tempPath, body);
+                        File.Move(tempPath, _configPath, overwrite: true);
+                        await _supervisor.ReloadAsync(config, _configPath);
+                    }
                     await WriteJsonAsync(response, 200, new { ok = true, services = config.Services.Count });
                 }
                 catch (Exception ex)
                 {
-                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
                     await WriteJsonAsync(response, 400, new { ok = false, error = ex.Message });
+                }
+                finally
+                {
+                    if (tempPath is not null && File.Exists(tempPath))
+                        File.Delete(tempPath);
                 }
                 return;
             }
