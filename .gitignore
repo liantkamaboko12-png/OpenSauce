@@ -2,3 +2,4 @@ bin/
 obj/
 publish/
 *.dashboard.tmp
+FEATURES.md

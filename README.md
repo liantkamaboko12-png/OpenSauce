@@ -1,4 +1,4 @@
-# OpenSauce
+# OpenSauce 開発者向けREADME
 
 Linux向けのプロセス管理ツールです。TOMLに書いたコマンドを起動し、ヘルス監視・再起動・停止を行います。ローカルWebダッシュボードで設定とログも管理できます。
 マニフェスト形式として `.toml` に加え、コメントや末尾カンマを許可する `.jsonc` を利用できます。
@@ -133,3 +133,15 @@ dotnet publish src/OpenSauce -c Release -r linux-x64 --self-contained false -o p
 単一 Linux ノードでのプロセス起動・監視、TOML設定、再起動ポリシー、環境変数、HTTPヘルスチェックを実装する MVP です。
 
 複数ノード、無停止リリース、cgroup v2、独立した checkd、networkd/TLS、ストレージ管理はまだ実装していません。まず基本機能を小さく安定させ、必要になった機能だけ追加します。
+
+# 一般利用者
+
+GitHub リリースのURLはコチラ↓<br>
+[![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-181717?style=flat&logo=github)](https://github.com/liantkamaboko12-png/OpenSauce/releases)
+
+`opensauce_[version]_linux_amd64.tar.bz2` を解凍し、中にあるsauceを実行してください。
+PATHを通す場合は、
+```bash
+sudo cp ./sauce /usr/local/bin/
+```
+を実行してください。
