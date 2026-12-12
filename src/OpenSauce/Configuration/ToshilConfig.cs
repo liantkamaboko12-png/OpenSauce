@@ -1,5 +1,10 @@
 using Tomlyn;
 using Tomlyn.Model;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Scripting;
+using Microsoft.CodeAnalysis.Scripting;
+using System.Collections;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -17,13 +22,13 @@ public sealed class ToshilConfig
             throw new FileNotFoundException($"Configuration file not found: {path}");
 
         var source = await File.ReadAllTextAsync(path);
-        return Parse(source, path);
+        return await ParseAsync(source, path);
     }
 
-    public static Task<ToshilConfig> LoadSourceAsync(string source, string path) =>
-        Task.FromResult(Parse(source, path));
+    public static async Task<ToshilConfig> LoadSourceAsync(string source, string path) =>
+        await ParseAsync(source, path);
 
-    private static ToshilConfig Parse(string source, string path)
+    private static async Task<ToshilConfig> ParseAsync(string source, string path)
     {
         IDictionary<string, object?> root;
         var extension = Path.GetExtension(path).ToLowerInvariant();
@@ -52,6 +57,10 @@ public sealed class ToshilConfig
                     zeroBasedLine: true,
                     zeroBasedColumn: true);
             }
+        }
+        else if (extension is ".csx")
+        {
+            root = await ParseCsxAsync(source, path);
         }
         else
         {
@@ -218,6 +227,139 @@ public sealed class ToshilConfig
         return new ToshilConfig { Services = services };
     }
 
+    private static async Task<IDictionary<string, object?>> ParseCsxAsync(string source, string path)
+    {
+        try
+        {
+            var result = await CSharpScript.EvaluateAsync<object?>(
+                source,
+                ScriptOptions.Default
+                    .WithImports(
+                        "System",
+                        "System.Collections.Generic",
+                        "System.IO",
+                        "System.Linq",
+                        "System.Text",
+                        "System.Text.Json")
+                    .WithReferences(
+                        typeof(object).Assembly,
+                        typeof(Dictionary<,>).Assembly,
+                        typeof(Enumerable).Assembly,
+                        typeof(JsonDocument).Assembly));
+            if (result is null)
+                throw new InvalidDataException("CSX configuration returned null.");
+            return ConvertCsxObject(result);
+        }
+        catch (CompilationErrorException ex)
+        {
+            throw CreateCsxSyntaxException(source, path, ex);
+        }
+        catch (Exception ex) when (ex is not ToshilSyntaxException)
+        {
+            throw new ToshilCsxException(
+                $"{path}: error: failed to execute CSX configuration\n" +
+                $"{path}: note: {ex.Message}",
+                ex);
+        }
+    }
+
+    private static ToshilSyntaxException CreateCsxSyntaxException(
+        string source,
+        string path,
+        CompilationErrorException exception)
+    {
+        var diagnostics = exception.Diagnostics.ToArray();
+        var sourceLines = source.ReplaceLineEndings("\n").Split('\n');
+        var message =
+            $"In file included from {path}:,\n" +
+            $"                 from {path}:\n" +
+            $"In instantiation of ‘CSX script {path}’:\n" +
+            $"required from ‘{path}’";
+
+        foreach (var diagnostic in diagnostics)
+        {
+            FileLinePositionSpan? span = diagnostic.Location.SourceTree is null
+                ? null
+                : diagnostic.Location.GetLineSpan();
+            var line = (span?.StartLinePosition.Line ?? 0) + 1;
+            var column = (span?.StartLinePosition.Character ?? 0) + 1;
+            var sourceLine = sourceLines.ElementAtOrDefault(line - 1)?
+                .TrimEnd('\r') ?? "";
+            var caret = new string(' ', Math.Max(0, column - 1)) + "^";
+            var diagnosticMessage = diagnostic.GetMessage();
+
+            message +=
+                $"\n{path}:{line}:{column}: error: {diagnostic.Id}: {diagnosticMessage}\n" +
+                $"  {line} | {sourceLine}\n" +
+                $"    | {caret}\n" +
+                $"{path}:{line}:{column}: note: candidate: {diagnosticMessage}\n" +
+                $"{path}:{line}:{column}: note: required from ‘{path}’";
+        }
+
+        message +=
+            $"\n{path}:1:1: note: parser diagnostic: {exception.Message.ReplaceLineEndings(" ")}\n" +
+            $"{path}:1:1: note: parser exception: {exception.GetType().FullName}\n" +
+            $"{path}:1:1: note: source length: {source.Length} characters";
+
+        if (exception.StackTrace is { } stackTrace)
+        {
+            foreach (var frame in stackTrace
+                .ReplaceLineEndings("\n")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                message += $"\n{path}:1:1: note: parser frame: {frame.Trim()}";
+            }
+        }
+
+        return new ToshilSyntaxException(message, exception);
+    }
+
+    private static IDictionary<string, object?> ConvertCsxObject(object value)
+    {
+        if (value is not IDictionary dictionary)
+            throw new InvalidDataException("CSX configuration root must be a dictionary.");
+
+        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (DictionaryEntry entry in dictionary)
+        {
+            if (entry.Key is not string key)
+                throw new InvalidDataException("CSX configuration service names must be strings.");
+            result[key] = ConvertCsxValue(entry.Value);
+        }
+        return result;
+    }
+
+    private static object? ConvertCsxValue(object? value)
+    {
+        if (value is null)
+            return null;
+        if (value is IDictionary dictionary)
+        {
+            var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (DictionaryEntry entry in dictionary)
+            {
+                if (entry.Key is not string key)
+                    throw new InvalidDataException("CSX configuration keys must be strings.");
+                result[key] = ConvertCsxValue(entry.Value);
+            }
+            return result;
+        }
+        if (value is IEnumerable enumerable && value is not string)
+            return enumerable.Cast<object?>().Select(ConvertCsxValue).ToArray();
+
+        var type = value.GetType();
+        if (type.IsPrimitive || type.IsEnum || value is string or decimal or DateTime or DateTimeOffset or Guid)
+            return value;
+
+        var properties = type
+            .GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(property => property.GetIndexParameters().Length == 0);
+        var converted = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var property in properties)
+            converted[property.Name] = ConvertCsxValue(property.GetValue(value));
+        return converted;
+    }
+
     private static ToshilSyntaxException CreateSyntaxException(
         string source,
         string path,
@@ -242,9 +384,15 @@ public sealed class ToshilConfig
         var caret = new string(' ', Math.Max(0, column - 1)) + "^";
 
         var message =
+            $"In file included from {path}:,\n" +
+            $"                 from {path}:\n" +
+            $"In instantiation of ‘{format} parser for {path}’:\n" +
+            $"required from ‘{path}’\n" +
             $"{path}:{line}:{column}: error: invalid {format} syntax\n" +
             $"  {line} | {sourceLine}\n" +
             $"    | {caret}\n" +
+            $"{path}:{line}:{column}: note: candidate: {exception.Message.ReplaceLineEndings(" ")}\n" +
+            $"{path}:{line}:{column}: note: required from ‘{path}’\n" +
             $"{path}:{line}:{column}: note: parser diagnostic: {exception.Message.ReplaceLineEndings(" ")}\n" +
             $"{path}:{line}:{column}: note: parser exception: {exception.GetType().FullName}\n" +
             $"{path}:{line}:{column}: note: source length: {source.Length} characters";
@@ -469,7 +617,9 @@ internal sealed class ValidationDiagnostics
         var extension = Path.GetExtension(_path).ToLowerInvariant();
         var pattern = extension is ".json" or ".jsonc"
             ? $@"(?<key>""{Regex.Escape(key)}"")\s*:"
-            : $@"(?m)^[ \t]*(?<key>{Regex.Escape(key)})\s*=";
+            : extension is ".csx"
+                ? $@"(?m)^[ \t]*\[\s*(?<key>[""']{Regex.Escape(key)}[""'])\s*\]\s*="
+                : $@"(?m)^[ \t]*(?<key>{Regex.Escape(key)})\s*=";
         var match = Regex.Match(_source, pattern);
         var line = 1;
         var column = 1;
@@ -509,4 +659,7 @@ internal sealed class ToshilValidationException(string message)
     : Exception(message);
 
 internal sealed class ToshilSyntaxException(string message, Exception innerException)
+    : Exception(message, innerException);
+
+internal sealed class ToshilCsxException(string message, Exception innerException)
     : Exception(message, innerException);

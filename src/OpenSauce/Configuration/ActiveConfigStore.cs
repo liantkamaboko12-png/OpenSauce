@@ -4,7 +4,7 @@ namespace OpenSauce.Configuration;
 
 public sealed class ActiveConfigStore
 {
-    private static readonly string[] SupportedExtensions = [".toml", ".json", ".jsonc"];
+    private static readonly string[] SupportedExtensions = [".toml", ".json", ".jsonc", ".csx"];
     private readonly string _directory;
     private readonly string _metadataPath;
 

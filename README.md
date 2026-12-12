@@ -1,7 +1,7 @@
 # OpenSauce 開発者向けREADME
 
 Linux向けのプロセス管理ツールです。TOMLに書いたコマンドを起動し、ヘルス監視・再起動・停止を行います。ローカルWebダッシュボードで設定とログも管理できます。
-マニフェスト形式として `.toml` に加え、コメントや末尾カンマを許可する `.jsonc` を利用できます。
+マニフェスト形式として `.toml`、コメントや末尾カンマを許可する `.jsonc`、C#スクリプトの `.csx` を利用できます。
 
 ## 必要なもの
 
@@ -30,13 +30,14 @@ sauce apply -f .toshil.toml
 ```
 
 `sauce install` は `toshil-sauce.service` をユーザー systemd に登録して起動します。設定なしで待機し、`sauce apply -f` で渡した設定を `~/.config/opensauce/` に保存してサービスを起動します。デーモンの再起動時は保存済み設定を読み直します。ログは `sauce logs` のほか `journalctl --user -u toshil-sauce.service` でも確認できます。
+既存の `toshil-sauce.service` がある場合は、上書きするか確認します。
 
 ユーザーのログアウト後もサービスを動かし続けるには、管理者が `loginctl enable-linger <ユーザー名>` を有効にする必要があります。ネットワークデーモン `toshil-network` はまだ実装していないため、インストールしません。
 
 ## マニフェストの適用と確認
 
 ```bash
-# TOMLまたはJSONCを適用
+# TOML、JSONC、またはCSXを適用
 sauce -f ./service.toshil.jsonc
 sauce apply -f ./service.toshil.jsonc
 sauce apply -f ./service.toshil.jsonc --foreground
@@ -115,6 +116,31 @@ NODE_ENV = "production"
 ```bash
 dotnet run --project src/OpenSauce -- validate examples/service.toshil.jsonc
 dotnet run --project src/OpenSauce -- run examples/service.toshil.jsonc
+```
+
+## CSXマニフェスト
+
+CSXは `Dictionary<string, object?>` を返します。設定ファイルはC#として実行されるため、環境変数やファイルから値を組み立てられます。
+
+```csharp
+return new Dictionary<string, object?>
+{
+    ["web"] = new Dictionary<string, object?>
+    {
+        ["cmd"] = "node server.js",
+        ["port"] = 3000,
+        ["restart"] = "always",
+        ["env"] = new Dictionary<string, object?>
+        {
+            ["NODE_ENV"] = Environment.GetEnvironmentVariable("NODE_ENV") ?? "production"
+        }
+    }
+};
+```
+
+```bash
+dotnet run --project src/OpenSauce -- validate examples/service.toshil.csx
+dotnet run --project src/OpenSauce -- run examples/service.toshil.csx
 ```
 
 ## ダッシュボード

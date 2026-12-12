@@ -97,7 +97,7 @@ internal static class Program
                 case "install":
                 {
                     EnsureLinux();
-                    await InstallUserServiceAsync();
+                    await InstallUserServiceAsync(locale);
                     return 0;
                 }
                 case "daemon":
@@ -332,7 +332,7 @@ internal static class Program
         }
     }
 
-    private static async Task InstallUserServiceAsync()
+    private static async Task InstallUserServiceAsync(string locale)
     {
         var configDirectory = GetOpenSauceConfigDirectory();
         var unitDirectory = Path.Combine(GetUserConfigHome(), "systemd", "user");
@@ -360,6 +360,24 @@ internal static class Program
             WantedBy=default.target
             """;
         var unitPath = Path.Combine(unitDirectory, "toshil-sauce.service");
+        if (File.Exists(unitPath))
+        {
+            Console.Write(locale == "ja"
+                ? $"{unitPath} は既に存在します。上書きしますか？ [y/N]: "
+                : $"{unitPath} already exists. Overwrite? [y/N]: ");
+            var answer = Console.ReadLine()?.Trim();
+            var overwrite = answer is not null
+                && (answer.Equals("y", StringComparison.OrdinalIgnoreCase)
+                    || answer.Equals("yes", StringComparison.OrdinalIgnoreCase)
+                    || answer.Equals("はい", StringComparison.OrdinalIgnoreCase));
+            if (!overwrite)
+            {
+                Console.WriteLine(locale == "ja"
+                    ? "インストールをキャンセルしました。"
+                    : "Installation cancelled.");
+                return;
+            }
+        }
         await File.WriteAllTextAsync(unitPath, unit + Environment.NewLine);
         await RunSystemctlUserAsync("daemon-reload");
         await RunSystemctlUserAsync("enable", "--now", "toshil-sauce.service");
@@ -545,7 +563,7 @@ internal static class Program
             Console.WriteLine("OpenSauce - TOSHIL プロセスオーケストレーター");
             Console.WriteLine();
             Console.WriteLine("使い方:");
-            Console.WriteLine("  sauce -f <設定>          TOMLまたはJSONCマニフェストを適用");
+            Console.WriteLine("  sauce -f <設定>          TOML、JSONC、CSXマニフェストを適用");
             Console.WriteLine("  sauce apply -f <設定>    バックグラウンドで適用");
             Console.WriteLine("    --foreground           フォアグラウンドで起動");
             Console.WriteLine("  sauce get service [名前] サービス状態を表示");
@@ -570,7 +588,7 @@ internal static class Program
         Console.WriteLine("  sauce get service [name]  Show service status");
         Console.WriteLine("  sauce logs [service]      Show logs");
         Console.WriteLine("  sauce install             Install and start the user systemd daemon");
-        Console.WriteLine("  sauce validate [config]   Validate a TOML or JSONC configuration");
+        Console.WriteLine("  sauce validate [config]   Validate a TOML, JSONC, or CSX configuration");
         Console.WriteLine("  sauce run [config]        Run the supervisor in the foreground");
         Console.WriteLine("  sauce locale ja|us        Change CLI and dashboard language");
         Console.WriteLine("  sauce man                 Show the manual");
@@ -600,7 +618,8 @@ SAUCE マニュアル
 マニフェスト:
   TOMLでは [service-name] と cmd を定義します。
   JSONCではサービス名をキーに cmd を定義します。
-  コメント、末尾カンマ、.json/.jsonc をサポートします。
+  CSXではDictionary<string, object?>を返します。
+  コメント、末尾カンマ、.json/.jsonc、.csx をサポートします。
 
 ダッシュボード:
   --dashboard <port> を指定するとローカルWebダッシュボードを起動します。
@@ -628,7 +647,8 @@ Examples:
 Manifests:
   TOML uses [service-name] tables with cmd.
   JSONC uses service names as top-level keys with cmd.
-  Comments, trailing commas, and .json/.jsonc are supported.
+  CSX returns a Dictionary<string, object?>.
+  Comments, trailing commas, .json/.jsonc, and .csx are supported.
 
 Dashboard:
   Use --dashboard <port> to start the local Web dashboard.
