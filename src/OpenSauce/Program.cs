@@ -151,6 +151,11 @@ internal static class Program
                     return 2;
             }
         }
+        catch (ToshilSyntaxException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"OpenSauce: {ex.Message}");

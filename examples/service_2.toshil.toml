@@ -1,0 +1,13 @@
+[web]
+cmd = "node server.js"
+working_directory = "2348312"
+port = "yarimasune"
+restart = "888"
+health = "988"
+ready_timeout = "2ss"
+health_interval = "5s"
+health_failures = 3
+stop_grace_period = "10s"
+
+[web.env]
+NODE_ENV = "production"

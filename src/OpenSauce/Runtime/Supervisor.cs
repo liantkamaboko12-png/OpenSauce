@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using OpenSauce.Configuration;
 
 namespace OpenSauce.Runtime;
@@ -149,6 +150,13 @@ public sealed class Supervisor : IAsyncDisposable
 
         Console.CancelKeyPress += OnCancelKeyPress;
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+        using var sigtermRegistration = PosixSignalRegistration.Create(
+            PosixSignal.SIGTERM,
+            context =>
+            {
+                context.Cancel = true;
+                RequestShutdown("SIGTERM");
+            });
         try
         {
             AddLog(null, $"Starting supervisor for {_config.Services.Count} service(s). Config: {_configPath}");
@@ -450,8 +458,7 @@ public sealed class Supervisor : IAsyncDisposable
     private void OnCancelKeyPress(object? sender, ConsoleCancelEventArgs e)
     {
         e.Cancel = true;
-        _shutdown.Cancel();
-        AddLog(null, "Shutdown requested.");
+        RequestShutdown("SIGINT");
     }
 
     private void OnProcessExit(object? sender, EventArgs e)
@@ -459,6 +466,12 @@ public sealed class Supervisor : IAsyncDisposable
         _shutdown.Cancel();
         foreach (var runtime in _runtimes.Values)
             runtime.Cancellation.Cancel();
+    }
+
+    private void RequestShutdown(string signal)
+    {
+        _shutdown.Cancel();
+        AddLog(null, $"Shutdown requested ({signal}).");
     }
 
     private void AddLog(string? service, string message, string stream = "stdout")
