@@ -1,10 +1,14 @@
 using Tomlyn;
 using Tomlyn.Model;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.CSharp.Scripting;
 using Microsoft.CodeAnalysis.Scripting;
 using System.Collections;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -231,21 +235,19 @@ public sealed class ToshilConfig
     {
         try
         {
-            var result = await CSharpScript.EvaluateAsync<object?>(
-                source,
-                ScriptOptions.Default
-                    .WithImports(
-                        "System",
-                        "System.Collections.Generic",
-                        "System.IO",
-                        "System.Linq",
-                        "System.Text",
-                        "System.Text.Json")
-                    .WithReferences(
-                        typeof(object).Assembly,
-                        typeof(Dictionary<,>).Assembly,
-                        typeof(Enumerable).Assembly,
-                        typeof(JsonDocument).Assembly));
+            var result = typeof(object).Assembly.Location.Length == 0
+                ? await EvaluateCsxInSingleFileAsync(source)
+                : await CSharpScript.EvaluateAsync<object?>(
+                    source,
+                    ScriptOptions.Default
+                        .WithImports(
+                            "System",
+                            "System.Collections.Generic",
+                            "System.IO",
+                            "System.Linq",
+                            "System.Text",
+                            "System.Text.Json")
+                        .WithReferences(GetMetadataReferences()));
             if (result is null)
                 throw new InvalidDataException("CSX configuration returned null.");
             return ConvertCsxObject(result);
@@ -254,13 +256,163 @@ public sealed class ToshilConfig
         {
             throw CreateCsxSyntaxException(source, path, ex);
         }
-        catch (Exception ex) when (ex is not ToshilSyntaxException)
+        catch (Exception ex) when (
+            ex is not ToshilSyntaxException
+                and not ToshilCsxException)
         {
             throw new ToshilCsxException(
                 $"{path}: error: failed to execute CSX configuration\n" +
                 $"{path}: note: {ex.Message}",
                 ex);
         }
+    }
+
+    private static async Task<object?> EvaluateCsxInSingleFileAsync(string source)
+    {
+        var parseOptions = CSharpParseOptions.Default.WithKind(SourceCodeKind.Script);
+        var syntaxTree = CSharpSyntaxTree.ParseText(source, parseOptions);
+        var root = (CompilationUnitSyntax)syntaxTree.GetRoot();
+        var statements = root.Members
+            .OfType<GlobalStatementSyntax>()
+            .Select(globalStatement => globalStatement.Statement)
+            .ToArray();
+        if (statements.LastOrDefault() is ExpressionStatementSyntax expression)
+        {
+            statements[^1] = SyntaxFactory.ParseStatement(
+                $"return {expression.Expression.ToFullString()};");
+        }
+
+        var body = string.Join("\n", statements.Select(statement => statement.ToFullString()));
+        var usings = string.Join("\n", root.Usings.Select(usingDirective => usingDirective.ToFullString()));
+        var wrapper = $$"""
+            using System;
+            using System.Collections.Generic;
+            using System.IO;
+            using System.Linq;
+            using System.Text;
+            using System.Text.Json;
+            using System.Threading.Tasks;
+            {{usings}}
+
+            public static class OpenSauceCsxEntry
+            {
+                public static async Task<object?> Execute()
+                {
+            {{body}}
+                }
+            }
+            """;
+
+        var compilation = CSharpCompilation.Create(
+            "OpenSauceCsx",
+            [CSharpSyntaxTree.ParseText(wrapper)],
+            GetMetadataReferences(),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var stream = new MemoryStream();
+        var emitResult = compilation.Emit(stream);
+        if (!emitResult.Success)
+        {
+            var diagnostics = string.Join(
+                "\n",
+                emitResult.Diagnostics
+                    .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+                    .Select(diagnostic => diagnostic.ToString()));
+            throw new ToshilCsxException(
+                $"CSX compilation failed:\n{diagnostics}",
+                new InvalidOperationException(diagnostics));
+        }
+
+        stream.Position = 0;
+        var assembly = AssemblyLoadContext.Default.LoadFromStream(stream);
+        var execute = assembly
+            .GetType("OpenSauceCsxEntry")?
+            .GetMethod("Execute", BindingFlags.Public | BindingFlags.Static)
+            ?? throw new InvalidOperationException("CSX entry point was not generated.");
+        var task = execute.Invoke(null, null) as Task<object?>
+            ?? throw new InvalidOperationException("CSX entry point did not return a task.");
+        return await task;
+    }
+
+    private static MetadataReference[] GetMetadataReferences()
+    {
+        var trustedPlatformAssemblies = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
+        if (!string.IsNullOrWhiteSpace(trustedPlatformAssemblies))
+        {
+            return trustedPlatformAssemblies
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Select(path => MetadataReference.CreateFromFile(path))
+                .ToArray();
+        }
+
+        var runtimeDirectory = FindRuntimeDirectory();
+        if (runtimeDirectory is not null)
+        {
+            return Directory
+                .GetFiles(runtimeDirectory, "*.dll")
+                .Select(path => MetadataReference.CreateFromFile(path))
+                .ToArray();
+        }
+
+        return typeof(object).Assembly.Location is { Length: > 0 } coreLocation
+            ? [MetadataReference.CreateFromFile(coreLocation)]
+            : throw new InvalidOperationException(
+                "Unable to locate runtime assemblies for CSX metadata references.");
+    }
+
+    private static string? FindRuntimeDirectory()
+    {
+        var runtimeDirectory = RuntimeEnvironment.GetRuntimeDirectory();
+        if (Directory.Exists(runtimeDirectory)
+            && Directory.GetFiles(runtimeDirectory, "*.dll").Length > 0)
+        {
+            return runtimeDirectory;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (var line in File.ReadLines("/proc/self/maps"))
+            {
+                var pathStart = line.IndexOf('/');
+                if (pathStart < 0)
+                    continue;
+                var mappedPath = line[pathStart..].Split(' ', 2)[0];
+                if (!mappedPath.EndsWith("libcoreclr.so", StringComparison.Ordinal))
+                    continue;
+                var directory = Path.GetDirectoryName(mappedPath);
+                if (directory is not null
+                    && Directory.GetFiles(directory, "*.dll").Length > 0)
+                {
+                    return directory;
+                }
+            }
+        }
+
+        var roots = new List<string>();
+        if (Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } dotnetRoot)
+            roots.Add(dotnetRoot);
+        if (Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } hostPath)
+            roots.Add(Path.GetDirectoryName(hostPath) ?? "");
+        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (File.Exists(Path.Combine(directory, "dotnet")))
+                roots.Add(directory);
+        }
+
+        var version = Environment.Version.ToString(3);
+        foreach (var root in roots.Distinct(StringComparer.Ordinal))
+        {
+            var directory = Path.Combine(
+                root,
+                "shared",
+                "Microsoft.NETCore.App",
+                version);
+            if (Directory.Exists(directory)
+                && Directory.GetFiles(directory, "*.dll").Length > 0)
+                return directory;
+        }
+
+        return null;
     }
 
     private static ToshilSyntaxException CreateCsxSyntaxException(
