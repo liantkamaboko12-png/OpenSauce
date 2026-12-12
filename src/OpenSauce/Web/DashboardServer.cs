@@ -82,6 +82,17 @@ public sealed class DashboardServer : IAsyncDisposable
                 await WriteJsonAsync(response, 200, new { managed = _activeConfigStore is not null });
                 return;
             }
+            if (request.HttpMethod == "POST" && path == "/api/daemon/stop")
+            {
+                if (_activeConfigStore is null)
+                {
+                    await WriteJsonAsync(response, 400, new { ok = false, error = "Not a managed daemon." });
+                    return;
+                }
+                await WriteJsonAsync(response, 200, new { ok = true });
+                _supervisor.RequestShutdown("daemon-stop");
+                return;
+            }
             if (request.HttpMethod == "GET" && path == "/api/config")
             {
                 var content = File.Exists(_configPath) ? await File.ReadAllTextAsync(_configPath) : "";
@@ -149,6 +160,24 @@ public sealed class DashboardServer : IAsyncDisposable
                         else if (action == "start") await _supervisor.StartServiceAsync(name);
                         else if (action == "restart") await _supervisor.RestartServiceAsync(name);
                         else throw new InvalidOperationException("Unknown action.");
+                        await WriteJsonAsync(response, 200, new { ok = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteJsonAsync(response, 400, new { ok = false, error = ex.Message });
+                    }
+                    return;
+                }
+            }
+            if (request.HttpMethod == "DELETE" && path.StartsWith("/api/services/", StringComparison.Ordinal))
+            {
+                var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 3)
+                {
+                    var name = Uri.UnescapeDataString(parts[2]);
+                    try
+                    {
+                        await _supervisor.RemoveServiceAsync(name);
                         await WriteJsonAsync(response, 200, new { ok = true });
                     }
                     catch (Exception ex)

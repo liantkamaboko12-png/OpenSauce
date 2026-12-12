@@ -32,6 +32,8 @@ sauce apply -f .toshil.toml
 `sauce install` は `toshil-sauce.service` をユーザー systemd に登録して起動します。設定なしで待機し、`sauce apply -f` で渡した設定を `~/.config/opensauce/` に保存してサービスを起動します。デーモンの再起動時は保存済み設定を読み直します。ログは `sauce logs` のほか `journalctl --user -u toshil-sauce.service` でも確認できます。
 既存の `toshil-sauce.service` がある場合は、上書きするか確認します。
 
+systemdを使わない場合は、`sauce daemon-start` でデーモンをバックグラウンド起動し、`sauce daemon-stop` で停止できます。`sauce stop service [サービス名]` は管理対象サービスを停止し、`sauce delete service [サービス名]` は停止して削除します。名前を省略すると全サービスを対象にします。
+
 ユーザーのログアウト後もサービスを動かし続けるには、管理者が `loginctl enable-linger <ユーザー名>` を有効にする必要があります。ネットワークデーモン `toshil-network` はまだ実装していないため、インストールしません。
 
 ## マニフェストの適用と確認

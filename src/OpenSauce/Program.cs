@@ -106,6 +106,42 @@ internal static class Program
                     await RunDaemonAsync(args);
                     return 0;
                 }
+                case "daemon-start":
+                {
+                    EnsureLinux();
+                    await StartBackgroundDaemonAsync(
+                        GetOptionValue(args, "--config-dir") ?? GetOpenSauceConfigDirectory(),
+                        GetDashboardPort(args));
+                    return 0;
+                }
+                case "daemon-stop":
+                {
+                    EnsureLinux();
+                    await StopDaemonAsync(GetDashboardPort(args), locale);
+                    return 0;
+                }
+                case "stop":
+                {
+                    EnsureLinux();
+                    if (args.Length < 2 || !args[1].Equals("service", StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException(locale == "ja"
+                            ? "使い方: sauce stop service [名前]"
+                            : "Usage: sauce stop service [name]");
+                    var service = GetPositionalArgument(args, 2);
+                    await StopManagedServicesAsync(service, GetDashboardPort(args), locale);
+                    return 0;
+                }
+                case "delete":
+                {
+                    EnsureLinux();
+                    if (args.Length < 2 || !args[1].Equals("service", StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException(locale == "ja"
+                            ? "使い方: sauce delete service [名前]"
+                            : "Usage: sauce delete service [name]");
+                    var service = GetPositionalArgument(args, 2);
+                    await DeleteManagedServicesAsync(service, GetDashboardPort(args), locale);
+                    return 0;
+                }
                 case "get":
                 {
                     if (args.Length < 2 || !args[1].Equals("service", StringComparison.OrdinalIgnoreCase))
@@ -210,7 +246,13 @@ internal static class Program
             Locale.Load(),
             configStore);
         await supervisor.RunAsync(
-            () => dashboard.StartAsync(),
+            async () =>
+            {
+                await dashboard.StartAsync();
+                var readyFile = GetOptionValue(args, "--ready-file");
+                if (readyFile is not null)
+                    await File.WriteAllTextAsync(readyFile, "");
+            },
             keepAliveWhenIdle: true,
             dashboardPort: GetDashboardPort(args));
     }
@@ -286,6 +328,32 @@ internal static class Program
         invocation.Add("--dashboard");
         invocation.Add(dashboardPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
+        await StartBackgroundProcessAsync(
+            invocation,
+            dashboardPort,
+            "Supervisor started in the background. Check status with 'sauce get service' and logs with 'sauce logs'.");
+    }
+
+    private static async Task StartBackgroundDaemonAsync(string configDirectory, int dashboardPort)
+    {
+        var invocation = GetCurrentCommand();
+        invocation.Add("daemon");
+        invocation.Add("--config-dir");
+        invocation.Add(configDirectory);
+        invocation.Add("--dashboard");
+        invocation.Add(dashboardPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        await StartBackgroundProcessAsync(
+            invocation,
+            dashboardPort,
+            "Daemon started in the background.");
+    }
+
+    private static async Task StartBackgroundProcessAsync(
+        List<string> invocation,
+        int dashboardPort,
+        string successMessage)
+    {
         var readyDirectory = Path.Combine(Path.GetTempPath(), $"opensauce-{Guid.NewGuid():N}");
         Directory.CreateDirectory(readyDirectory);
         var readyFile = Path.Combine(readyDirectory, "ready");
@@ -314,7 +382,7 @@ internal static class Program
             {
                 if (File.Exists(readyFile))
                 {
-                    Console.WriteLine($"Supervisor started in the background. Check status with 'sauce get service' and logs with 'sauce logs'.");
+                    Console.WriteLine(successMessage);
                     return;
                 }
                 await Task.Delay(TimeSpan.FromMilliseconds(100));
@@ -330,6 +398,65 @@ internal static class Program
             if (Directory.Exists(readyDirectory))
                 Directory.Delete(readyDirectory);
         }
+    }
+
+    private static async Task StopDaemonAsync(int dashboardPort, string locale)
+    {
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var baseUrl = $"http://127.0.0.1:{dashboardPort}";
+        HttpResponseMessage daemonResponse;
+        try
+        {
+            daemonResponse = await client.GetAsync($"{baseUrl}/api/daemon");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new InvalidOperationException(
+                "Unable to contact the daemon. It may not be running.",
+                ex);
+        }
+
+        using (daemonResponse)
+        {
+            if (!daemonResponse.IsSuccessStatusCode)
+                throw new InvalidOperationException("Unable to contact the daemon.");
+            var daemon = await daemonResponse.Content.ReadFromJsonAsync<DaemonInfo>(DashboardJsonOptions);
+            if (daemon?.Managed != true)
+                throw new InvalidOperationException(
+                    "The dashboard is not a managed daemon.");
+        }
+
+        using var response = await client.PostAsync($"{baseUrl}/api/daemon/stop", null);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                $"Daemon rejected the stop request: {(int)response.StatusCode}.");
+
+        var stopped = false;
+        for (var attempt = 0; attempt < 50; attempt++)
+        {
+            try
+            {
+                using var check = await client.GetAsync($"{baseUrl}/api/daemon");
+                if (!check.IsSuccessStatusCode)
+                {
+                    stopped = true;
+                    break;
+                }
+            }
+            catch (HttpRequestException)
+            {
+                stopped = true;
+                break;
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+        }
+        if (!stopped)
+            throw new InvalidOperationException(
+                "Daemon stop was requested, but the daemon did not exit.");
+
+        Console.WriteLine(locale == "ja"
+            ? "デーモンを停止しました。"
+            : "Daemon stopped.");
     }
 
     private static async Task InstallUserServiceAsync(string locale)
@@ -383,6 +510,97 @@ internal static class Program
         await RunSystemctlUserAsync("enable", "--now", "toshil-sauce.service");
         Console.WriteLine($"Installed and started user service toshil-sauce: {unitPath}");
         Console.WriteLine("toshil-network was not installed because its daemon is not implemented yet.");
+    }
+
+    private static async Task StopManagedServicesAsync(
+        string? service,
+        int dashboardPort,
+        string locale)
+    {
+        var names = service is null
+            ? await GetManagedServiceNamesAsync(dashboardPort)
+            : [service];
+        foreach (var name in names)
+            await PostServiceActionAsync(name, "stop", dashboardPort);
+
+        Console.WriteLine(locale == "ja"
+            ? service is null
+                ? "すべてのサービスを停止しました。"
+                : $"サービスを停止しました: {service}"
+            : service is null
+                ? "Stopped all services."
+                : $"Stopped service: {service}");
+    }
+
+    private static async Task DeleteManagedServicesAsync(
+        string? service,
+        int dashboardPort,
+        string locale)
+    {
+        var names = service is null
+            ? await GetManagedServiceNamesAsync(dashboardPort)
+            : [service];
+        foreach (var name in names)
+            await DeleteManagedServiceAsync(name, dashboardPort);
+
+        Console.WriteLine(locale == "ja"
+            ? service is null
+                ? "すべてのサービスを削除しました。"
+                : $"サービスを削除しました: {service}"
+            : service is null
+                ? "Deleted all services."
+                : $"Deleted service: {service}");
+    }
+
+    private static async Task<string[]> GetManagedServiceNamesAsync(int dashboardPort)
+    {
+        var statuses = await GetDashboardDataAsync<ServiceStatus[]>(
+            $"http://127.0.0.1:{dashboardPort}/api/status");
+        return statuses
+            .Select(status => status.Name)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static async Task PostServiceActionAsync(
+        string service,
+        string action,
+        int dashboardPort)
+    {
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var url = $"http://127.0.0.1:{dashboardPort}/api/services/" +
+            Uri.EscapeDataString(service) + "/" + action;
+        using var response = await client.PostAsync(url, null);
+        var body = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                GetDashboardError(body, $"Unable to {action} service: {service}"));
+    }
+
+    private static async Task DeleteManagedServiceAsync(
+        string service,
+        int dashboardPort)
+    {
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var url = $"http://127.0.0.1:{dashboardPort}/api/services/" +
+            Uri.EscapeDataString(service);
+        using var response = await client.DeleteAsync(url);
+        var body = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                GetDashboardError(body, $"Unable to delete service: {service}"));
+    }
+
+    private static string GetDashboardError(string body, string fallback)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.TryGetProperty("error", out var error))
+                return error.GetString() ?? fallback;
+        }
+        catch (JsonException) { }
+        return fallback;
     }
 
     private static string GetOpenSauceConfigDirectory()
@@ -569,6 +787,10 @@ internal static class Program
             Console.WriteLine("  sauce get service [名前] サービス状態を表示");
             Console.WriteLine("  sauce logs [サービス名]  ログを表示");
             Console.WriteLine("  sauce install            ユーザー systemd にデーモンを登録");
+            Console.WriteLine("  sauce daemon-start       systemdなしでデーモンを起動");
+            Console.WriteLine("  sauce daemon-stop        systemdなしでデーモンを停止");
+            Console.WriteLine("  sauce stop service [名前] サービスを停止");
+            Console.WriteLine("  sauce delete service [名前] サービスを削除");
             Console.WriteLine("  sauce validate [設定]    マニフェストを検証");
             Console.WriteLine("  sauce run [設定]         スーパーバイザーを起動");
             Console.WriteLine("  sauce locale ja|us       CLIとダッシュボードの言語を変更");
@@ -588,6 +810,10 @@ internal static class Program
         Console.WriteLine("  sauce get service [name]  Show service status");
         Console.WriteLine("  sauce logs [service]      Show logs");
         Console.WriteLine("  sauce install             Install and start the user systemd daemon");
+        Console.WriteLine("  sauce daemon-start        Start the daemon without systemd");
+        Console.WriteLine("  sauce daemon-stop         Stop the daemon without systemd");
+        Console.WriteLine("  sauce stop service [name] Stop a managed service");
+        Console.WriteLine("  sauce delete service [name] Delete a managed service");
         Console.WriteLine("  sauce validate [config]   Validate a TOML, JSONC, or CSX configuration");
         Console.WriteLine("  sauce run [config]        Run the supervisor in the foreground");
         Console.WriteLine("  sauce locale ja|us        Change CLI and dashboard language");
@@ -611,6 +837,10 @@ SAUCE マニュアル
   sauce get service web
   sauce logs web
   sauce install
+  sauce daemon-start
+  sauce daemon-stop
+  sauce stop service web
+  sauce delete service web
   sauce validate ./service.toshil.jsonc
   sauce locale ja
   sauce locale us
@@ -640,6 +870,10 @@ Examples:
   sauce get service web
   sauce logs web
   sauce install
+  sauce daemon-start
+  sauce daemon-stop
+  sauce stop service web
+  sauce delete service web
   sauce validate ./service.toshil.jsonc
   sauce locale ja
   sauce locale us

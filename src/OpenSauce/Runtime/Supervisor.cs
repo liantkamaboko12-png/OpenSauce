@@ -87,6 +87,18 @@ public sealed class Supervisor : IAsyncDisposable
         await StartServiceAsync(name);
     }
 
+    public async Task RemoveServiceAsync(string name)
+    {
+        if (!_runtimes.TryGetValue(name, out var runtime))
+            throw new KeyNotFoundException($"Unknown service: {name}");
+
+        await StopServiceAsync(name);
+        if (!_runtimes.TryRemove(name, out _))
+            throw new InvalidOperationException($"Unable to remove service: {name}");
+        runtime.Cancellation.Dispose();
+        AddLog(null, $"Service removed: {name}");
+    }
+
     public async Task ReloadAsync(ToshilConfig config, string? configPath = null)
     {
         _config = config;
@@ -468,7 +480,7 @@ public sealed class Supervisor : IAsyncDisposable
             runtime.Cancellation.Cancel();
     }
 
-    private void RequestShutdown(string signal)
+    public void RequestShutdown(string signal)
     {
         _shutdown.Cancel();
         AddLog(null, $"Shutdown requested ({signal}).");
