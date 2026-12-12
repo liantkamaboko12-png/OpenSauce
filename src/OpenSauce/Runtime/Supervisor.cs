@@ -122,7 +122,10 @@ public sealed class Supervisor : IAsyncDisposable
         AddLog(null, $"Configuration reloaded: {config.Services.Count} service(s).");
     }
 
-    public async Task RunAsync(Func<Task>? onReady = null, bool keepAliveWhenIdle = false)
+    public async Task RunAsync(
+        Func<Task>? onReady = null,
+        bool keepAliveWhenIdle = false,
+        int? dashboardPort = null)
     {
         var stateDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -131,14 +134,18 @@ public sealed class Supervisor : IAsyncDisposable
             "opensauce");
         Directory.CreateDirectory(stateDir);
         var lockPath = Path.Combine(stateDir, "supervisor.lock");
+        var lockInfoPath = lockPath + ".info";
+        var existingDetails = ReadExistingLockDetails(lockInfoPath);
         try
         {
             _lock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException)
         {
-            throw new InvalidOperationException("Another OpenSauce supervisor is already running.");
+            throw new InvalidOperationException(
+                $"Another OpenSauce supervisor is already running{existingDetails}.");
         }
+        WriteLockDetails(lockInfoPath, dashboardPort);
 
         Console.CancelKeyPress += OnCancelKeyPress;
         AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
@@ -216,7 +223,7 @@ public sealed class Supervisor : IAsyncDisposable
                         AddLog(service.Name, "readiness timeout; stopping process.");
                         await StopProcessAsync(process, service.StopGracePeriod);
                         if (service.Restart == "never" || !runtime.DesiredRunning) return;
-                        await DelayBeforeRestartAsync(runtime.Failures, token);
+                        await DelayBeforeRestartAsync(runtime.Failures, token, service.Name);
                         continue;
                     }
                     runtime.Healthy = true;
@@ -225,7 +232,7 @@ public sealed class Supervisor : IAsyncDisposable
                 }
                 else
                 {
-                    runtime.Healthy = true;
+                    runtime.Healthy = null;
                 }
 
                 var exitTask = process.WaitForExitAsync(token);
@@ -245,7 +252,7 @@ public sealed class Supervisor : IAsyncDisposable
                 else
                 {
                     var exitCode = process.ExitCode;
-                    runtime.Healthy = false;
+                    runtime.Healthy = service.HealthPath is null ? null : false;
                     runtime.LastEvent = $"Exited ({exitCode})";
                     AddLog(service.Name, $"exited with code {exitCode}.");
                     if (exitCode == 0) runtime.Failures = 0;
@@ -255,7 +262,7 @@ public sealed class Supervisor : IAsyncDisposable
                 }
 
                 if (!runtime.DesiredRunning) return;
-                await DelayBeforeRestartAsync(runtime.Failures, token);
+                await DelayBeforeRestartAsync(runtime.Failures, token, service.Name);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -264,11 +271,11 @@ public sealed class Supervisor : IAsyncDisposable
             catch (Exception ex)
             {
                 runtime.Failures++;
-                runtime.Healthy = false;
+                runtime.Healthy = service.HealthPath is null ? null : false;
                 runtime.LastEvent = "Supervisor error";
                 AddLog(service.Name, $"supervisor error: {ex.Message}");
                 if (service.Restart == "never" || !runtime.DesiredRunning) return;
-                await DelayBeforeRestartAsync(runtime.Failures, token);
+                await DelayBeforeRestartAsync(runtime.Failures, token, service.Name);
             }
             finally
             {
@@ -286,7 +293,7 @@ public sealed class Supervisor : IAsyncDisposable
             }
         }
         runtime.LastEvent = "Stopped";
-        runtime.Healthy = false;
+        runtime.Healthy = service.HealthPath is null ? null : false;
         AddLog(service.Name, "stopped.");
     }
 
@@ -388,7 +395,10 @@ public sealed class Supervisor : IAsyncDisposable
         try
         {
             await SendProcessGroupSignalAsync(process.Id, "-TERM");
-            await Task.Delay(grace);
+            var exitTask = process.WaitForExitAsync();
+            var completed = await Task.WhenAny(exitTask, Task.Delay(grace));
+            if (completed == exitTask)
+                return;
             if (!process.HasExited)
             {
                 await SendProcessGroupSignalAsync(process.Id, "-KILL");
@@ -406,18 +416,35 @@ public sealed class Supervisor : IAsyncDisposable
     {
         using var process = Process.Start(new ProcessStartInfo("/bin/kill")
         {
-            ArgumentList = { signal, $"-{processId}" },
+            ArgumentList = { signal, "--", $"-{processId}" },
             UseShellExecute = false,
             CreateNoWindow = true
         });
         if (process is not null) await process.WaitForExitAsync();
     }
 
-    private static async Task DelayBeforeRestartAsync(int failures, CancellationToken token)
+    private async Task DelayBeforeRestartAsync(int failures, CancellationToken token, string service)
     {
         var seconds = Math.Min(30, Math.Pow(2, Math.Clamp(failures - 1, 0, 5)));
-        Console.WriteLine($"Restarting in {seconds:0}s.");
+        AddLog(service, $"Restarting in {seconds:0}s.");
         await Task.Delay(TimeSpan.FromSeconds(seconds), token);
+    }
+
+    private static string ReadExistingLockDetails(string lockInfoPath)
+    {
+        try
+        {
+            var details = File.ReadAllText(lockInfoPath).Trim();
+            return string.IsNullOrEmpty(details) ? "" : $" ({details})";
+        }
+        catch (IOException) { return ""; }
+        catch (UnauthorizedAccessException) { return ""; }
+    }
+
+    private static void WriteLockDetails(string lockInfoPath, int? dashboardPort)
+    {
+        var metadata = $"PID={Environment.ProcessId}; dashboard port={dashboardPort?.ToString() ?? "unknown"}";
+        File.WriteAllText(lockInfoPath, metadata);
     }
 
     private void OnCancelKeyPress(object? sender, ConsoleCancelEventArgs e)
@@ -477,7 +504,7 @@ public sealed class Supervisor : IAsyncDisposable
         public CancellationTokenSource Cancellation = new();
         public Process? Process;
         public bool DesiredRunning = true;
-        public bool Healthy;
+        public bool? Healthy;
         public int Attempt;
         public int Failures;
         public string LastEvent = "Starting";
@@ -494,7 +521,7 @@ public sealed record ServiceStatus(
     int? Pid,
     int Attempt,
     int Failures,
-    bool Healthy,
+    bool? Healthy,
     string LastEvent);
 
 public sealed record LogEntry(

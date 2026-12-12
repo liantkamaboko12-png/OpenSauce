@@ -213,6 +213,10 @@ public sealed class DashboardServer : IAsyncDisposable
             .Replace("__PID__", _text.Pid)
             .Replace("__ATTEMPT__", _text.Attempt)
             .Replace("__FAILURES__", _text.Failures)
+            .Replace("__HEALTH__", _text.Health)
+            .Replace("__HEALTHY__", _text.Healthy)
+            .Replace("__UNHEALTHY__", _text.Unhealthy)
+            .Replace("__UNMONITORED__", _text.Unmonitored)
             .Replace("__SAVED__", _text.Saved)
             .Replace("__START_REQUESTED__", _text.StartRequested)
             .Replace("__RESTART_REQUESTED__", _text.RestartRequested)
@@ -249,7 +253,7 @@ public sealed class DashboardServer : IAsyncDisposable
     #services { display:grid; gap:10px; margin-top:12px } .service { border:1px solid var(--line); border-radius:8px; padding:12px }
     .service-head { display:flex; justify-content:space-between; gap:10px } .actions { display:flex; gap:6px }
     .meta { color:var(--muted); margin-top:8px; line-height:1.7 } .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:7px }
-    .dot.running { background:var(--green) } .dot.stopped { background:var(--muted) } .dot.failed { background:var(--red) }
+    .dot.running { background:var(--green) } .dot.stopped { background:var(--muted) } .dot.failed { background:var(--red) } .dot.unmonitored { background:var(--amber) }
     textarea { width:100%; height:430px; resize:vertical; border:1px solid var(--line); border-radius:7px; background:#111827; color:#d1d5db; padding:12px; font:13px ui-monospace,SFMono-Regular,Menlo,monospace }
     #logs { height:260px; overflow:auto; white-space:pre-wrap; background:#111827; border-radius:7px; padding:10px; margin-top:10px; color:#d1d5db; font:12px ui-monospace,SFMono-Regular,Menlo,monospace }
     #message { color:var(--amber); min-height:20px } @media (max-width:900px) { main { grid-template-columns:1fr } }
@@ -285,14 +289,14 @@ public sealed class DashboardServer : IAsyncDisposable
         document.querySelector('#services').innerHTML = services.map(s => `
           <article class="service">
             <div class="service-head">
-              <strong><span class="dot ${s.running ? 'running' : s.healthy === false && s.desiredState === 'running' ? 'failed' : 'stopped'}"></span>${escapeHtml(s.name)}</strong>
+              <strong><span class="dot ${s.running ? s.healthy === null ? 'unmonitored' : s.healthy ? 'running' : 'failed' : 'stopped'}"></span>${escapeHtml(s.name)}</strong>
               <div class="actions">
                 <button onclick="control('${encodeURIComponent(s.name)}','start')">__START__</button>
                 <button onclick="control('${encodeURIComponent(s.name)}','restart')">__RESTART__</button>
                 <button class="danger" onclick="control('${encodeURIComponent(s.name)}','stop')">__STOP__</button>
               </div>
             </div>
-            <div class="meta">__TARGET__: ${s.desiredState} · __PID__: ${s.pid ?? '-'} · __ATTEMPT__: ${s.attempt} · __FAILURES__: ${s.failures}<br>${escapeHtml(s.lastEvent)}</div>
+            <div class="meta">__TARGET__: ${s.desiredState} · __PID__: ${s.pid ?? '-'} · __HEALTH__: ${s.healthy === null ? '__UNMONITORED__' : s.healthy ? '__HEALTHY__' : '__UNHEALTHY__'} · __ATTEMPT__: ${s.attempt} · __FAILURES__: ${s.failures}<br>${escapeHtml(s.lastEvent)}</div>
           </article>`).join('');
         const select = document.querySelector('#log-service');
         const current = select.value;

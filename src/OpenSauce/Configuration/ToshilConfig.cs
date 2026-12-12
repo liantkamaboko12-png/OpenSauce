@@ -61,25 +61,28 @@ public sealed class ToshilConfig
                 continue;
 
             var name = pair.Key;
-            var command = GetString(table, "cmd", "");
+            var command = GetString(table, "cmd", "", $"{name}.cmd");
             if (string.IsNullOrWhiteSpace(command))
                 throw new InvalidDataException($"Service '{name}' has an empty cmd.");
 
-            var restart = GetString(table, "restart", "always").ToLowerInvariant();
+            var restart = GetString(table, "restart", "always", $"{name}.restart").ToLowerInvariant();
             if (restart is not ("always" or "on-failure" or "never"))
                 throw new InvalidDataException($"Service '{name}': restart must be always, on-failure, or never.");
 
-            var port = GetNullableInt(table, "port");
+            var port = GetNullableInt(table, "port", $"{name}.port");
             if (port is < 1 or > 65535)
                 throw new InvalidDataException($"Service '{name}': port must be between 1 and 65535.");
 
-            var healthPath = GetNullableString(table, "health");
+            var healthPath = GetNullableString(table, "health", $"{name}.health");
             if (healthPath is not null && port is null)
                 throw new InvalidDataException($"Service '{name}': health requires port.");
             if (healthPath is not null && !healthPath.StartsWith('/'))
                 throw new InvalidDataException($"Service '{name}': health must be an absolute URL path beginning with '/'.");
 
-            var workingDirectory = GetNullableString(table, "working_directory");
+            var workingDirectory = GetNullableString(
+                table,
+                "working_directory",
+                $"{name}.working_directory");
             if (workingDirectory is not null)
             {
                 if (string.IsNullOrWhiteSpace(workingDirectory))
@@ -91,7 +94,11 @@ public sealed class ToshilConfig
                     throw new InvalidDataException($"Service '{name}': working_directory does not exist: {workingDirectory}");
             }
 
-            var healthFailures = GetInt(table, "health_failures", 3);
+            var healthFailures = GetInt(
+                table,
+                "health_failures",
+                3,
+                $"{name}.health_failures");
             if (healthFailures < 1)
                 throw new InvalidDataException($"Service '{name}': health_failures must be at least 1.");
 
@@ -101,11 +108,17 @@ public sealed class ToshilConfig
                 port,
                 restart,
                 healthPath,
-                ParseDuration(GetString(table, "ready_timeout", "20s"), $"{name}.ready_timeout"),
-                ParseDuration(GetString(table, "health_interval", "5s"), $"{name}.health_interval"),
+                ParseDuration(
+                    GetString(table, "ready_timeout", "20s", $"{name}.ready_timeout"),
+                    $"{name}.ready_timeout"),
+                ParseDuration(
+                    GetString(table, "health_interval", "5s", $"{name}.health_interval"),
+                    $"{name}.health_interval"),
                 healthFailures,
-                ParseDuration(GetString(table, "stop_grace_period", "10s"), $"{name}.stop_grace_period"),
-                ReadEnvironment(table),
+                ParseDuration(
+                    GetString(table, "stop_grace_period", "10s", $"{name}.stop_grace_period"),
+                    $"{name}.stop_grace_period"),
+                ReadEnvironment(table, name),
                 workingDirectory));
         }
 
@@ -117,13 +130,22 @@ public sealed class ToshilConfig
         return new ToshilConfig { Services = services };
     }
 
-    private static Dictionary<string, string> ReadEnvironment(IDictionary<string, object?> table)
+    private static Dictionary<string, string> ReadEnvironment(
+        IDictionary<string, object?> table,
+        string serviceName)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!table.TryGetValue("env", out var value) || value is not IDictionary<string, object?> env)
+        if (!table.TryGetValue("env", out var value))
             return result;
+        if (value is not IDictionary<string, object?> env)
+            throw new InvalidDataException($"Service '{serviceName}': env must be a table.");
         foreach (var entry in env)
-            result[entry.Key] = Convert.ToString(entry.Value) ?? "";
+        {
+            if (entry.Value is not string text)
+                throw new InvalidDataException(
+                    $"Service '{serviceName}': env.{entry.Key} must be a string.");
+            result[entry.Key] = text;
+        }
         return result;
     }
 
@@ -141,21 +163,80 @@ public sealed class ToshilConfig
             JsonValueKind.Object => ConvertJsonObject(element),
             JsonValueKind.Array => element.EnumerateArray().Select(ConvertJsonValue).ToArray(),
             JsonValueKind.String => element.GetString(),
-            JsonValueKind.Number => element.TryGetInt64(out var integer) ? integer : element.GetDouble(),
+            JsonValueKind.Number => element.TryGetInt64(out var integer)
+                ? (object)integer
+                : element.GetDouble(),
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             JsonValueKind.Null => null,
             _ => throw new InvalidDataException($"Unsupported JSON value: {element.ValueKind}.")
         };
 
-    private static string GetString(IDictionary<string, object?> map, string key, string fallback) =>
-        map.TryGetValue(key, out var value) ? Convert.ToString(value) ?? fallback : fallback;
-    private static string? GetNullableString(IDictionary<string, object?> map, string key) =>
-        map.TryGetValue(key, out var value) ? Convert.ToString(value) : null;
-    private static int GetInt(IDictionary<string, object?> map, string key, int fallback) =>
-        map.TryGetValue(key, out var value) && int.TryParse(Convert.ToString(value), out var parsed) ? parsed : fallback;
-    private static int? GetNullableInt(IDictionary<string, object?> map, string key) =>
-        map.TryGetValue(key, out var value) && int.TryParse(Convert.ToString(value), out var parsed) ? parsed : null;
+    private static string GetString(
+        IDictionary<string, object?> map,
+        string key,
+        string fallback,
+        string field)
+    {
+        if (!map.TryGetValue(key, out var value))
+            return fallback;
+        if (value is not string text)
+            throw new InvalidDataException($"{field} must be a string.");
+        return text;
+    }
+
+    private static string? GetNullableString(
+        IDictionary<string, object?> map,
+        string key,
+        string field)
+    {
+        if (!map.TryGetValue(key, out var value) || value is null)
+            return null;
+        if (value is not string text)
+            throw new InvalidDataException($"{field} must be a string or null.");
+        return text;
+    }
+
+    private static int GetInt(
+        IDictionary<string, object?> map,
+        string key,
+        int fallback,
+        string field)
+    {
+        if (!map.TryGetValue(key, out var value))
+            return fallback;
+        if (!TryGetInteger(value, out var parsed))
+            throw new InvalidDataException($"{field} must be an integer.");
+        return parsed;
+    }
+
+    private static int? GetNullableInt(
+        IDictionary<string, object?> map,
+        string key,
+        string field)
+    {
+        if (!map.TryGetValue(key, out var value) || value is null)
+            return null;
+        if (!TryGetInteger(value, out var parsed))
+            throw new InvalidDataException($"{field} must be an integer or null.");
+        return parsed;
+    }
+
+    private static bool TryGetInteger(object? value, out int parsed)
+    {
+        if (value is int integer)
+        {
+            parsed = integer;
+            return true;
+        }
+        if (value is long longValue && longValue is >= int.MinValue and <= int.MaxValue)
+        {
+            parsed = (int)longValue;
+            return true;
+        }
+        parsed = default;
+        return false;
+    }
 
     private static TimeSpan ParseDuration(string value, string field)
     {

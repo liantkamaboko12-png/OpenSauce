@@ -142,7 +142,7 @@ internal static class Program
                     await using var supervisor = new Supervisor(config, Path.GetFullPath(configPath));
                     await using var dashboard = new DashboardServer(GetDashboardPort(args), configPath, supervisor, Locale.Load());
                     await dashboard.StartAsync();
-                    await supervisor.RunAsync();
+                    await supervisor.RunAsync(dashboardPort: GetDashboardPort(args));
                     return 0;
                 }
                 default:
@@ -172,12 +172,13 @@ internal static class Program
     {
         await using var supervisor = new Supervisor(config, Path.GetFullPath(configPath));
         await using var dashboard = new DashboardServer(GetDashboardPort(args), configPath, supervisor, Locale.Load());
+        var dashboardPort = GetDashboardPort(args);
         await supervisor.RunAsync(async () =>
         {
             await dashboard.StartAsync();
             if (readyFile is not null)
                 await File.WriteAllTextAsync(readyFile, "");
-        });
+        }, dashboardPort: dashboardPort);
     }
 
     private static async Task RunDaemonAsync(string[] args)
@@ -198,7 +199,10 @@ internal static class Program
             supervisor,
             Locale.Load(),
             configStore);
-        await supervisor.RunAsync(() => dashboard.StartAsync(), keepAliveWhenIdle: true);
+        await supervisor.RunAsync(
+            () => dashboard.StartAsync(),
+            keepAliveWhenIdle: true,
+            dashboardPort: GetDashboardPort(args));
     }
 
     private static async Task<bool> TryApplyToInstalledDaemonAsync(string configPath, int dashboardPort)
@@ -461,7 +465,11 @@ internal static class Program
             var state = service.Running
                 ? "running"
                 : service.DesiredState == "running" ? "starting" : "stopped";
-            var health = service.Running ? service.Healthy ? "healthy" : "unhealthy" : "-";
+            var health = service.Healthy is null
+                ? locale == "ja" ? "監視なし" : "not monitored"
+                : service.Running
+                    ? service.Healthy.Value ? "healthy" : "unhealthy"
+                    : "-";
             Console.WriteLine(
                 $"{service.Name}\t{state}\t{service.Pid?.ToString() ?? "-"}\t{health}\t" +
                 $"{service.Attempt}\t{service.LastEvent}");
@@ -495,13 +503,18 @@ internal static class Program
         catch (HttpRequestException ex)
         {
             throw new InvalidOperationException(
-                "Unable to contact the supervisor dashboard. Start it with 'sauce apply -f <config>'.", ex);
+                "Unable to contact the supervisor dashboard. Start it with 'sauce apply -f <config>'. " +
+                $"Details: {GetExceptionSummary(ex)}", ex);
         }
         catch (TaskCanceledException ex)
         {
-            throw new InvalidOperationException("Timed out while contacting the supervisor dashboard.", ex);
+            throw new InvalidOperationException(
+                $"Timed out while contacting the supervisor dashboard. Details: {GetExceptionSummary(ex)}", ex);
         }
     }
+
+    private static string GetExceptionSummary(Exception exception) =>
+        exception.InnerException?.Message ?? exception.Message;
 
     private static int GetDashboardPort(string[] args)
     {

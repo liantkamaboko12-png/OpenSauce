@@ -15,6 +15,10 @@ public sealed record LocaleText(
     string Pid,
     string Attempt,
     string Failures,
+    string Health,
+    string Healthy,
+    string Unhealthy,
+    string Unmonitored,
     string Saved,
     string StartRequested,
     string RestartRequested,
@@ -55,9 +59,11 @@ public static class Locale
     public static LocaleText Text(string code) =>
         code == "ja"
             ? new LocaleText("ja", "サービス", "マニフェスト", "ログ", "開始", "再起動", "停止", "更新",
-                "検証して保存", "全サービス", "目標", "PID", "試行", "失敗", "保存・検証しました",
+                "検証して保存", "全サービス", "目標", "PID", "試行", "失敗", "ヘルス", "正常", "異常",
+                "監視なし", "保存・検証しました",
                 "開始を要求しました", "再起動を要求しました", "停止を要求しました")
             : new LocaleText("us", "Services", "Manifest", "Logs", "Start", "Restart", "Stop", "Refresh",
-                "Validate & Save", "All services", "Target", "PID", "Attempt", "Failures", "Saved and validated",
+                "Validate & Save", "All services", "Target", "PID", "Attempt", "Failures", "Health",
+                "Healthy", "Unhealthy", "Not monitored", "Saved and validated",
                 "Start requested", "Restart requested", "Stop requested");
 }
