@@ -72,11 +72,15 @@ dotnet run --project src/OpenSauce -- run .toshil.toml --dashboard 5891
 
 ```toml
 [web]
-cmd = "yarn run start"
+cmd = "node server.js"
 working_directory = "."
 port = 3000
-restart = "always" # always | on-failure | never
+restart = "always"
 health = "/api/health"
+ready_timeout = "20s"
+health_interval = "5s"
+health_failures = 3
+stop_grace_period = "10s"
 
 [web.env]
 NODE_ENV = "production"
@@ -91,13 +95,16 @@ NODE_ENV = "production"
 
 ```jsonc
 {
-  // サービス名はキーで指定します
+  // Node.js Web service example
   "web": {
     "cmd": "node server.js",
-    "working_directory": ".",
     "port": 3000,
     "restart": "always",
     "health": "/api/health",
+    "ready_timeout": "20s",
+    "health_interval": "5s",
+    "health_failures": 3,
+    "stop_grace_period": "10s",
     "env": {
       "NODE_ENV": "production",
     },
@@ -136,7 +143,8 @@ dotnet publish src/OpenSauce -c Release -r linux-x64 --self-contained false -o p
 
 # 一般利用者
 
-GitHub リリースのURLはコチラ↓<br>
+GitHub リリースのURLはコチラ↓
+
 [![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-181717?style=flat&logo=github)](https://github.com/liantkamaboko12-png/OpenSauce/releases)
 
 `opensauce_[version]_linux_amd64.tar.bz2` を解凍し、中にあるsauceを実行してください。

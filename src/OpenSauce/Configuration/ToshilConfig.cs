@@ -76,7 +76,7 @@ public sealed class ToshilConfig
         }
 
         var services = new List<ServiceConfig>();
-        var errors = new List<string>();
+        var diagnostics = new ValidationDiagnostics(source, path);
         foreach (var pair in root)
         {
             if (pair.Value is not IDictionary<string, object?> table)
@@ -85,62 +85,72 @@ public sealed class ToshilConfig
                 continue;
 
             var name = pair.Key;
-            var errorCount = errors.Count;
+            var errorCount = diagnostics.Count;
             var command = GetString(
                 table,
                 "cmd",
                 "",
                 $"{name}.cmd",
-                errors,
+                diagnostics,
                 out var commandValid);
             if (commandValid && string.IsNullOrWhiteSpace(command))
-                errors.Add($"Service '{name}' has an empty cmd.");
+                diagnostics.Add($"{name}.cmd", $"Service '{name}' has an empty cmd.");
 
             var restart = GetString(
                 table,
                 "restart",
                 "always",
                 $"{name}.restart",
-                errors,
+                diagnostics,
                 out var restartValid).ToLowerInvariant();
             if (restartValid && restart is not ("always" or "on-failure" or "never"))
-                errors.Add($"Service '{name}': restart must be always, on-failure, or never.");
+                diagnostics.Add(
+                    $"{name}.restart",
+                    $"Service '{name}': restart must be always, on-failure, or never.");
 
             var port = GetNullableInt(
                 table,
                 "port",
                 $"{name}.port",
-                errors,
+                diagnostics,
                 out var portValid);
             if (portValid && port is < 1 or > 65535)
-                errors.Add($"Service '{name}': port must be between 1 and 65535.");
+                diagnostics.Add(
+                    $"{name}.port",
+                    $"Service '{name}': port must be between 1 and 65535.");
 
             var healthPath = GetNullableString(
                 table,
                 "health",
                 $"{name}.health",
-                errors,
+                diagnostics,
                 out var healthValid);
             if (healthValid && healthPath is not null && port is null)
-                errors.Add($"Service '{name}': health requires port.");
+                diagnostics.Add($"{name}.health", $"Service '{name}': health requires port.");
             if (healthValid && healthPath is not null && !healthPath.StartsWith('/'))
-                errors.Add($"Service '{name}': health must be an absolute URL path beginning with '/'.");
+                diagnostics.Add(
+                    $"{name}.health",
+                    $"Service '{name}': health must be an absolute URL path beginning with '/'.");
 
             var workingDirectory = GetNullableString(
                 table,
                 "working_directory",
                 $"{name}.working_directory",
-                errors,
+                diagnostics,
                 out var workingDirectoryValid);
             if (workingDirectory is not null)
             {
                 if (workingDirectoryValid && string.IsNullOrWhiteSpace(workingDirectory))
-                    errors.Add($"Service '{name}': working_directory must not be empty.");
+                    diagnostics.Add(
+                        $"{name}.working_directory",
+                        $"Service '{name}': working_directory must not be empty.");
 
                 var configDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? Environment.CurrentDirectory;
                 workingDirectory = Path.GetFullPath(workingDirectory, configDirectory);
                 if (workingDirectoryValid && !Directory.Exists(workingDirectory))
-                    errors.Add($"Service '{name}': working_directory does not exist: {workingDirectory}");
+                    diagnostics.Add(
+                        $"{name}.working_directory",
+                        $"Service '{name}': working_directory does not exist: {workingDirectory}");
             }
 
             var healthFailures = GetInt(
@@ -148,10 +158,12 @@ public sealed class ToshilConfig
                 "health_failures",
                 3,
                 $"{name}.health_failures",
-                errors,
+                diagnostics,
                 out var healthFailuresValid);
             if (healthFailuresValid && healthFailures < 1)
-                errors.Add($"Service '{name}': health_failures must be at least 1.");
+                diagnostics.Add(
+                    $"{name}.health_failures",
+                    $"Service '{name}': health_failures must be at least 1.");
 
             var service = new ServiceConfig(
                 name,
@@ -165,20 +177,20 @@ public sealed class ToshilConfig
                         "ready_timeout",
                         "20s",
                         $"{name}.ready_timeout",
-                        errors,
+                        diagnostics,
                         out _),
                     $"{name}.ready_timeout",
-                    errors),
+                    diagnostics),
                 ParseDurationOrDefault(
                     GetString(
                         table,
                         "health_interval",
                         "5s",
                         $"{name}.health_interval",
-                        errors,
+                        diagnostics,
                         out _),
                     $"{name}.health_interval",
-                    errors),
+                    diagnostics),
                 healthFailures,
                 ParseDurationOrDefault(
                     GetString(
@@ -186,19 +198,18 @@ public sealed class ToshilConfig
                         "stop_grace_period",
                         "10s",
                         $"{name}.stop_grace_period",
-                        errors,
+                        diagnostics,
                         out _),
                     $"{name}.stop_grace_period",
-                    errors),
-                ReadEnvironment(table, name, errors),
+                    diagnostics),
+                ReadEnvironment(table, name, diagnostics),
                 workingDirectory);
-            if (errors.Count == errorCount)
+            if (diagnostics.Count == errorCount)
                 services.Add(service);
         }
 
-        if (errors.Count > 0)
-            throw new InvalidDataException(
-                "Configuration validation failed:\n- " + string.Join("\n- ", errors));
+        if (diagnostics.Count > 0)
+            throw new ToshilValidationException(diagnostics.Format());
         if (services.Count == 0)
             throw new InvalidDataException("No services found. Define at least one [service-name] table with a cmd field.");
         if (services.Select(s => s.Name).Distinct(StringComparer.Ordinal).Count() != services.Count)
@@ -253,20 +264,24 @@ public sealed class ToshilConfig
     private static Dictionary<string, string> ReadEnvironment(
         IDictionary<string, object?> table,
         string serviceName,
-        List<string> errors)
+        ValidationDiagnostics diagnostics)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!table.TryGetValue("env", out var value))
             return result;
         if (value is not IDictionary<string, object?> env)
         {
-            errors.Add($"Service '{serviceName}': env must be a table.");
+            diagnostics.Add(
+                $"{serviceName}.env",
+                $"Service '{serviceName}': env must be a table.");
             return result;
         }
         foreach (var entry in env)
         {
             if (entry.Value is not string text)
-                errors.Add($"Service '{serviceName}': env.{entry.Key} must be a string.");
+                diagnostics.Add(
+                    $"{serviceName}.env.{entry.Key}",
+                    $"Service '{serviceName}': env.{entry.Key} must be a string.");
             else
                 result[entry.Key] = text;
         }
@@ -301,7 +316,7 @@ public sealed class ToshilConfig
         string key,
         string fallback,
         string field,
-        List<string> errors,
+        ValidationDiagnostics diagnostics,
         out bool valid)
     {
         if (!map.TryGetValue(key, out var value))
@@ -311,7 +326,7 @@ public sealed class ToshilConfig
         }
         if (value is not string text)
         {
-            errors.Add($"{field} must be a string.");
+            diagnostics.Add(field, $"{field} must be a string.");
             valid = false;
             return fallback;
         }
@@ -323,7 +338,7 @@ public sealed class ToshilConfig
         IDictionary<string, object?> map,
         string key,
         string field,
-        List<string> errors,
+        ValidationDiagnostics diagnostics,
         out bool valid)
     {
         if (!map.TryGetValue(key, out var value) || value is null)
@@ -333,7 +348,7 @@ public sealed class ToshilConfig
         }
         if (value is not string text)
         {
-            errors.Add($"{field} must be a string or null.");
+            diagnostics.Add(field, $"{field} must be a string or null.");
             valid = false;
             return null;
         }
@@ -346,7 +361,7 @@ public sealed class ToshilConfig
         string key,
         int fallback,
         string field,
-        List<string> errors,
+        ValidationDiagnostics diagnostics,
         out bool valid)
     {
         if (!map.TryGetValue(key, out var value))
@@ -356,7 +371,7 @@ public sealed class ToshilConfig
         }
         if (!TryGetInteger(value, out var parsed))
         {
-            errors.Add($"{field} must be an integer.");
+            diagnostics.Add(field, $"{field} must be an integer.");
             valid = false;
             return fallback;
         }
@@ -368,7 +383,7 @@ public sealed class ToshilConfig
         IDictionary<string, object?> map,
         string key,
         string field,
-        List<string> errors,
+        ValidationDiagnostics diagnostics,
         out bool valid)
     {
         if (!map.TryGetValue(key, out var value) || value is null)
@@ -378,7 +393,7 @@ public sealed class ToshilConfig
         }
         if (!TryGetInteger(value, out var parsed))
         {
-            errors.Add($"{field} must be an integer or null.");
+            diagnostics.Add(field, $"{field} must be an integer or null.");
             valid = false;
             return null;
         }
@@ -419,7 +434,7 @@ public sealed class ToshilConfig
     private static TimeSpan ParseDurationOrDefault(
         string value,
         string field,
-        List<string> errors)
+        ValidationDiagnostics diagnostics)
     {
         try
         {
@@ -427,12 +442,71 @@ public sealed class ToshilConfig
         }
         catch (InvalidDataException ex)
         {
-            errors.Add(ex.Message);
+            diagnostics.Add(field, ex.Message);
             return TimeSpan.Zero;
         }
     }
 
 }
+
+internal sealed class ValidationDiagnostics
+{
+    private readonly string _source;
+    private readonly string _path;
+    private readonly List<ValidationDiagnostic> _diagnostics = [];
+
+    public ValidationDiagnostics(string source, string path)
+    {
+        _source = source;
+        _path = path;
+    }
+
+    public int Count => _diagnostics.Count;
+
+    public void Add(string field, string message)
+    {
+        var key = field[(field.LastIndexOf('.') + 1)..];
+        var extension = Path.GetExtension(_path).ToLowerInvariant();
+        var pattern = extension is ".json" or ".jsonc"
+            ? $@"(?<key>""{Regex.Escape(key)}"")\s*:"
+            : $@"(?m)^[ \t]*(?<key>{Regex.Escape(key)})\s*=";
+        var match = Regex.Match(_source, pattern);
+        var line = 1;
+        var column = 1;
+        if (match.Success)
+        {
+            var keyIndex = match.Groups["key"].Index;
+            line = _source[..keyIndex].Count(character => character == '\n') + 1;
+            var lineStart = _source.LastIndexOf('\n', keyIndex - 1) + 1;
+            column = keyIndex - lineStart + 1;
+        }
+        _diagnostics.Add(new ValidationDiagnostic(field, message, line, column));
+    }
+
+    public string Format()
+    {
+        var sourceLines = _source.ReplaceLineEndings("\n").Split('\n');
+        return string.Join("\n", _diagnostics.Select(diagnostic =>
+        {
+            var sourceLine = sourceLines.ElementAtOrDefault(diagnostic.Line - 1)?
+                .TrimEnd('\r') ?? "";
+            var caret = new string(' ', Math.Max(0, diagnostic.Column - 1)) + "^";
+            return
+                $"{_path}:{diagnostic.Line}:{diagnostic.Column}: error: {diagnostic.Message}\n" +
+                $"  {diagnostic.Line} | {sourceLine}\n" +
+                $"    | {caret}";
+        }));
+    }
+}
+
+internal sealed record ValidationDiagnostic(
+    string Field,
+    string Message,
+    int Line,
+    int Column);
+
+internal sealed class ToshilValidationException(string message)
+    : Exception(message);
 
 internal sealed class ToshilSyntaxException(string message, Exception innerException)
     : Exception(message, innerException);

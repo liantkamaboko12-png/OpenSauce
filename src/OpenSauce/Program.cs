@@ -156,6 +156,11 @@ internal static class Program
             Console.Error.WriteLine(ex.Message);
             return 1;
         }
+        catch (ToshilValidationException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"OpenSauce: {ex.Message}");

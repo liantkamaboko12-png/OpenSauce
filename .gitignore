@@ -4,3 +4,4 @@ publish/
 *.dashboard.tmp
 FEATURES.md
 c++_error.txt
+examples/
