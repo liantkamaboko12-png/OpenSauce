@@ -232,7 +232,25 @@ internal static class Program
         var configDirectory = GetOptionValue(args, "--config-dir")
             ?? GetOpenSauceConfigDirectory();
         var configStore = new ActiveConfigStore(configDirectory);
-        var activeConfig = await configStore.LoadAsync();
+        ActiveConfig? activeConfig;
+        try
+        {
+            activeConfig = await configStore.LoadAsync();
+        }
+        catch (Exception ex) when (
+            ex is JsonException
+                or InvalidDataException
+                or FileNotFoundException
+                or ToshilSyntaxException
+                or ToshilValidationException
+                or ToshilCsxException)
+        {
+            Console.WriteLine(
+                "Warning: active configuration could not be loaded; " +
+                "starting the daemon without managed services.");
+            Console.WriteLine($"Warning details: {ex.Message}");
+            activeConfig = null;
+        }
         var configPath = activeConfig?.SourcePath ?? configStore.DefaultConfigPath;
         var dashboardPath = activeConfig?.StoredPath ?? configStore.DefaultConfigPath;
 
@@ -336,6 +354,12 @@ internal static class Program
 
     private static async Task StartBackgroundDaemonAsync(string configDirectory, int dashboardPort)
     {
+        if (await IsManagedDaemonRunningAsync(dashboardPort))
+        {
+            Console.WriteLine("Daemon is already running.");
+            return;
+        }
+
         var invocation = GetCurrentCommand();
         invocation.Add("daemon");
         invocation.Add("--config-dir");
@@ -357,6 +381,7 @@ internal static class Program
         var readyDirectory = Path.Combine(Path.GetTempPath(), $"opensauce-{Guid.NewGuid():N}");
         Directory.CreateDirectory(readyDirectory);
         var readyFile = Path.Combine(readyDirectory, "ready");
+        var startupLog = Path.Combine(readyDirectory, "startup.log");
         invocation.Add("--ready-file");
         invocation.Add(readyFile);
 
@@ -366,8 +391,10 @@ internal static class Program
             {
                 UseShellExecute = false
             };
+            startInfo.Environment["OPENSAUCE_STARTUP_LOG"] = startupLog;
             startInfo.ArgumentList.Add("-c");
-            startInfo.ArgumentList.Add("exec /usr/bin/setsid --fork \"$@\" >/dev/null 2>&1 </dev/null");
+            startInfo.ArgumentList.Add(
+                "exec /usr/bin/setsid --fork \"$@\" >\"$OPENSAUCE_STARTUP_LOG\" 2>&1 </dev/null");
             startInfo.ArgumentList.Add("sauce");
             foreach (var argument in invocation)
                 startInfo.ArgumentList.Add(argument);
@@ -382,21 +409,63 @@ internal static class Program
             {
                 if (File.Exists(readyFile))
                 {
+                    if (File.Exists(startupLog))
+                    {
+                        foreach (var line in File.ReadLines(startupLog))
+                        {
+                            if (line.StartsWith("Warning", StringComparison.Ordinal))
+                                Console.WriteLine(line);
+                        }
+                    }
                     Console.WriteLine(successMessage);
                     return;
                 }
                 await Task.Delay(TimeSpan.FromMilliseconds(100));
             }
 
+            var startupError = File.Exists(startupLog)
+                ? File.ReadAllText(startupLog).Trim()
+                : "";
             throw new InvalidOperationException(
-                $"Background supervisor did not start on port {dashboardPort}. Check whether another supervisor is running.");
+                $"Background supervisor did not start on port {dashboardPort}. " +
+                (string.IsNullOrWhiteSpace(startupError)
+                    ? "Check whether another supervisor is running."
+                    : startupError));
         }
         finally
         {
             if (File.Exists(readyFile))
                 File.Delete(readyFile);
+            if (File.Exists(startupLog))
+                File.Delete(startupLog);
             if (Directory.Exists(readyDirectory))
                 Directory.Delete(readyDirectory);
+        }
+    }
+
+    private static async Task<bool> IsManagedDaemonRunningAsync(int dashboardPort)
+    {
+        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        try
+        {
+            using var response = await client.GetAsync(
+                $"http://127.0.0.1:{dashboardPort}/api/daemon");
+            if (!response.IsSuccessStatusCode)
+                return false;
+            var daemon = await response.Content.ReadFromJsonAsync<DaemonInfo>(DashboardJsonOptions);
+            return daemon?.Managed == true;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
+        }
+        catch (TaskCanceledException)
+        {
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
@@ -749,7 +818,8 @@ internal static class Program
         catch (HttpRequestException ex)
         {
             throw new InvalidOperationException(
-                "Unable to contact the supervisor dashboard. Start it with 'sauce apply -f <config>'. " +
+                "Unable to contact the supervisor dashboard. Start it with 'sauce daemon-start' or " +
+                "'sauce apply -f <config>'. " +
                 $"Details: {GetExceptionSummary(ex)}", ex);
         }
         catch (TaskCanceledException ex)
